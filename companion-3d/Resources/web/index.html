@@ -1,0 +1,727 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MacAgentCompanion 3D (VRM & PMX Motion-Capture + True 3D Wardrobe)</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./lib/three.module.min.js",
+    "@pixiv/three-vrm": "./lib/three-vrm.module.min.js",
+    "@pixiv/three-vrm-animation": "./lib/three-vrm-animation.module.min.js"
+  }
+}
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent !important; font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", sans-serif; }
+  #stage { position: absolute; inset: 0; width: 100%; height: 100%; display: block; background: transparent !important; }
+  #bubble {
+    position: absolute; top: 5px; left: 50%;
+    transform: translateX(-50%) translateY(-6px) scale(0.92);
+    max-width: 95%; padding: 5px 10px; border-radius: 999px;
+    background: rgba(20, 18, 34, 0.88); backdrop-filter: blur(10px); -webkit-backdrop-filter: blur(10px);
+    border: 1px solid rgba(196, 181, 253, 0.35); color: #f5f3ff;
+    font-size: 11px; font-weight: 600; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+    box-shadow: 0 4px 14px rgba(0, 0, 0, 0.35); opacity: 0; pointer-events: none;
+    transition: opacity 0.16s ease, transform 0.16s cubic-bezier(0.2, 0.9, 0.3, 1.1);
+    z-index: 20; cursor: pointer; display: flex; align-items: center; gap: 5px;
+  }
+  #bubble.visible { opacity: 1; transform: translateX(-50%) translateY(0) scale(1); pointer-events: auto; }
+  #bubble.approval { background: rgba(234, 108, 20, 0.95); border-color: rgba(255, 226, 170, 0.85); color: #fff; }
+  #bubble.completed { background: rgba(20, 132, 84, 0.92); border-color: rgba(134, 239, 172, 0.55); }
+  .dot { width: 6px; height: 6px; border-radius: 50%; background: #c084fc; flex-shrink: 0; }
+</style>
+</head>
+<body>
+  <div id="bubble"><span class="dot"></span><span id="bubbleText">Ready</span></div>
+  <canvas id="stage"></canvas>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { MMDLoader } from './lib/MMDLoader.js';
+    import { GLTFLoader } from './lib/GLTFLoader.js';
+    import { MMDAnimationHelper } from './lib/MMDAnimationHelper.js';
+    import { VRMHumanoid, VRMLoaderPlugin, VRMUtils } from '@pixiv/three-vrm';
+    import { VRMAnimationLoaderPlugin, createVRMAnimationClip } from '@pixiv/three-vrm-animation';
+
+    const bridge = (msg) => { try { window.webkit?.messageHandlers?.petBridge?.postMessage(msg); } catch (_) {} };
+    const canvas = document.getElementById('stage');
+    const bubbleEl = document.getElementById('bubble');
+    const bubbleTextEl = document.getElementById('bubbleText');
+    bubbleEl.addEventListener('mousedown', (e) => { e.stopPropagation(); bridge({ type: 'activateAgent' }); });
+
+    const renderer = new THREE.WebGLRenderer({ canvas, alpha: true, antialias: true, premultipliedAlpha: true, preserveDrawingBuffer: true });
+    renderer.setPixelRatio(Math.min(window.devicePixelRatio || 2, 2));
+    renderer.setSize(window.innerWidth, window.innerHeight);
+    renderer.setClearColor(0x000000, 0);
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(24, window.innerWidth / Math.max(1, window.innerHeight), 0.5, 200.0);
+    scene.add(new THREE.HemisphereLight(0xffffff, 0xf3e8ff, 1.25));
+    const keyLight = new THREE.DirectionalLight(0xfffcf8, 0.95);
+    keyLight.position.set(10, 24, 32);
+    scene.add(keyLight);
+
+    const rootGroup = new THREE.Group();
+    scene.add(rootGroup);
+
+    const gltfLoader = new GLTFLoader();
+    gltfLoader.register((p) => new VRMAnimationLoaderPlugin(p));
+    const vrmModelLoader = new GLTFLoader();
+    vrmModelLoader.register((p) => new VRMLoaderPlugin(p));
+    const grantHelper = new MMDAnimationHelper();
+
+    const VRMA_NAMES = ['Idle', 'Relax', 'Thinking', 'LookAround', 'Clapping', 'Goodbye', 'Surprised', 'Blush', 'Sleepy', 'Jump'];
+    const vrmaMap = new Map();
+    const actors = new Map();
+    const headRigs = new Map();
+    const outfitBodies = new Map();
+    let discoveredOrder = [];
+    let wardrobeChars = new Map(); // optional wardrobe.json multi-outfit character definitions
+
+    let activeSlug = '';
+    let activeRenderActor = null;
+    let activeHeadRig = null;
+    let targetYaw = 0.05, currentYaw = 0.05, prevYaw = 0.05, smoothYawLag = 0;
+    let gazeX = 0, gazeY = 0, smoothGX = 0, smoothGY = 0, lastStepDt = 1 / 60;
+    let currentMood = 'neutral', moodTimer = 0, nextBlinkAt = 2.0, blinkStart = -1, bubbleHideTimer = null, returnClipName = 'Idle';
+
+    const MMD_TO_VRM_BONES = [
+      ['spine','上半身'],['neck','首'],['head','頭'],
+      ['leftShoulder','左肩'],['leftUpperArm','左腕'],['leftLowerArm','左ひじ'],['leftHand','左手首'],
+      ['rightShoulder','右肩'],['rightUpperArm','右腕'],['rightLowerArm','右ひじ'],['rightHand','右手首'],
+      ['leftUpperLeg','左足'],['leftLowerLeg','左ひざ'],['leftFoot','左足首'],['leftToes','左つま先'],
+      ['rightUpperLeg','右足'],['rightLowerLeg','右ひざ'],['rightFoot','右足首'],['rightToes','右つま先'],
+      ['leftThumbMetacarpal','左親指０'],['leftThumbProximal','左親指１'],['leftThumbDistal','左親指２'],
+      ['leftIndexProximal','左人指１'],['leftIndexIntermediate','左人指２'],['leftIndexDistal','左人指３'],
+      ['leftMiddleProximal','左中指１'],['leftMiddleIntermediate','左中指２'],['leftMiddleDistal','左中指３'],
+      ['leftRingProximal','左薬指１'],['leftRingIntermediate','左薬指２'],['leftRingDistal','左薬指３'],
+      ['leftLittleProximal','左小指１'],['leftLittleIntermediate','左小指２'],['leftLittleDistal','左小指３'],
+      ['rightThumbMetacarpal','右親指０'],['rightThumbProximal','右親指１'],['rightThumbDistal','右親指２'],
+      ['rightIndexProximal','右人指１'],['rightIndexIntermediate','右人指２'],['rightIndexDistal','右人指３'],
+      ['rightMiddleProximal','右中指１'],['rightMiddleIntermediate','右中指２'],['rightMiddleDistal','右中指３'],
+      ['rightRingProximal','右薬指１'],['rightRingIntermediate','右薬指２'],['rightRingDistal','右薬指３'],
+      ['rightLittleProximal','右小指１'],['rightLittleIntermediate','右小指２'],['rightLittleDistal','右小指３']
+    ];
+
+    function polishMaterials(mesh) {
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      for (const m of mats) {
+        if (!m) continue;
+        const nm = m.name || '';
+        const isAdd = nm.includes('sph+') || nm.endsWith('髮+') || nm.endsWith('髪+');
+        m.transparent = isAdd;
+        if (isAdd) { m.blending = THREE.AdditiveBlending; m.opacity = 0.28; m.depthWrite = false; }
+        else { m.opacity = 1.0; m.alphaTest = 0.05; m.depthWrite = true; }
+        m.side = THREE.DoubleSide;
+        if (m.matcap) m.matcap = null;
+        if (m.envMap) m.envMap = null;
+        if (m.color) m.color.setRGB(1, 1, 1);
+        if (m.emissive && m.map && !isAdd) m.emissive.setRGB(0.08, 0.07, 0.09);
+        if (m.shininess !== undefined) m.shininess = 6;
+        m.needsUpdate = true;
+      }
+    }
+
+    function loadPMXAsync(url) {
+      return new Promise((resolve, reject) => {
+        const manager = new THREE.LoadingManager();
+        manager.setURLModifier((u) => u.replace(/\\/g, '/').replace(/%5C/gi, '/'));
+        let meshResult = null, done = false;
+        const finish = () => { if (!done && meshResult) { done = true; resolve(meshResult); } };
+        manager.onLoad = finish;
+        new MMDLoader(manager).load(url, (m) => { meshResult = m; if (manager.itemsLoaded >= manager.itemsTotal) finish(); }, undefined, reject);
+      });
+    }
+
+    function alignArmsToTPose(boneByName, mesh) {
+      mesh.updateMatrixWorld(true);
+      const alignSeg = (a, b, dirVec) => {
+        const fb = boneByName.get(a), tb = boneByName.get(b);
+        if (!fb || !tb) return;
+        const pf = new THREE.Vector3(), pt = new THREE.Vector3();
+        fb.getWorldPosition(pf); tb.getWorldPosition(pt);
+        const dq = new THREE.Quaternion().setFromUnitVectors(pt.sub(pf).normalize(), dirVec);
+        const pq = new THREE.Quaternion(), bq = new THREE.Quaternion();
+        if (fb.parent) fb.parent.getWorldQuaternion(pq);
+        fb.getWorldQuaternion(bq);
+        fb.quaternion.copy(pq.invert().multiply(dq.multiply(bq)));
+        mesh.updateMatrixWorld(true);
+      };
+      const l = new THREE.Vector3(1, 0, 0), r = new THREE.Vector3(-1, 0, 0);
+      alignSeg('左腕','左ひじ',l); alignSeg('左ひじ','左手首',l);
+      alignSeg('右腕','右ひじ',r); alignSeg('右ひじ','右手首',r);
+    }
+
+    function setupAnalyticalClothRig(mesh, boneByName) {
+      const armParents = new Set(['左腕','左ひじ','右腕','右ひじ']);
+      const skipPattern = /腕|ひじ|手|指|肩|ダミー|捩|先|Twist|X_/i;
+      const pB = new THREE.Vector3(), pC = new THREE.Vector3(), drapeRoots = [];
+      for (const b of (mesh.skeleton?.bones || [])) {
+        if (!b.parent || !armParents.has(b.parent.name) || skipPattern.test(b.name)) continue;
+        const child = b.children.find((c) => c.isBone);
+        if (!child) continue;
+        b.getWorldPosition(pB); child.getWorldPosition(pC);
+        if (pC.y < pB.y - 0.30) {
+          const s = pB.x >= 0 ? 1 : -1;
+          const isSleeve = /袖|LetS/i.test(b.name);
+          drapeRoots.push({
+            bone: b, child, restLocalQ: b.quaternion.clone(),
+            baseCharDir: isSleeve ? new THREE.Vector3(s * 0.14, -0.95, 0.28).normalize() : new THREE.Vector3(s * 0.22, -0.94, 0.25).normalize(),
+            weight: isSleeve ? 0.88 : 0.92
+          });
+        }
+      }
+      const braidBone = boneByName.get('辫_0_1') || null;
+      return { drapeRoots, braidBone, braidRestQ: braidBone ? braidBone.quaternion.clone() : null };
+    }
+
+    function computeFaceJawAnchorLocal(mesh, headBindPos) {
+      const geo = mesh.geometry, posAttr = geo?.attributes?.position, idxAttr = geo?.index;
+      if (!posAttr || !idxAttr) return { chinY: -0.35, noseZ: -1.40 };
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const faceNames = new Set(['面','面1','颜','脸']);
+      const idxArr = idxAttr.array;
+      let minY = Infinity, minZ = Infinity, found = false;
+      for (const g of (geo.groups || [])) {
+        if (!faceNames.has(mats[g.materialIndex]?.name || '')) continue;
+        for (let i = g.start; i < Math.min(idxArr.length, g.start + g.count); i++) {
+          const vi = idxArr[i], y = posAttr.getY(vi), z = posAttr.getZ(vi);
+          if (y < minY) minY = y;
+          if (z < minZ) minZ = z;
+          found = true;
+        }
+        if (found) break;
+      }
+      return found ? { chinY: minY - headBindPos.y, noseZ: minZ - headBindPos.z } : { chinY: -0.35, noseZ: -1.40 };
+    }
+
+    function stripHeadAndPropsFromBodyMesh(mesh, hiddenMatSet) {
+      const geo = mesh.geometry, posAttr = geo.attributes.position, skinIdx = geo.attributes.skinIndex, skinW = geo.attributes.skinWeight, idxAttr = geo.index;
+      if (!posAttr || !skinIdx || !skinW || !idxAttr) return;
+      const bones = mesh.skeleton?.bones || [];
+      const headIdx = bones.findIndex((b) => b.name === '頭');
+      const isHead = new Uint8Array(bones.length);
+      if (headIdx >= 0) {
+        const bMap = new Map(bones.map((b, i) => [b, i]));
+        for (let i = 0; i < bones.length; i++) {
+          for (let c = bones[i]; c && c.isBone; c = c.parent) {
+            if (bMap.get(c) === headIdx) { isHead[i] = 1; break; }
+          }
+        }
+      }
+      const vIsHead = new Uint8Array(posAttr.count);
+      for (let v = 0; v < posAttr.count; v++) {
+        let hw = 0;
+        for (let k = 0; k < 4; k++) { const bi = skinIdx.getComponent(v, k); if (isHead[bi]) hw += skinW.getComponent(v, k); }
+        if (hw > 0.30) vIsHead[v] = 1;
+      }
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const src = idxAttr.array, out = [], groups = [];
+      for (const g of geo.groups) {
+        const start = out.length;
+        if (!hiddenMatSet.has(mats[g.materialIndex]?.name || '')) {
+          for (let i = g.start; i < Math.min(src.length - 2, g.start + g.count); i += 3) {
+            if (!(vIsHead[src[i]] || vIsHead[src[i+1]] || vIsHead[src[i+2]])) out.push(src[i], src[i+1], src[i+2]);
+          }
+        }
+        groups.push({ start, count: out.length - start, materialIndex: g.materialIndex });
+      }
+      geo.setIndex(posAttr.count > 65535 ? new THREE.Uint32BufferAttribute(out, 1) : new THREE.Uint16BufferAttribute(out, 1));
+      geo.groups = groups;
+    }
+
+    async function buildCharacterHeadRig(slug, url, allowedHeadMats) {
+      const mesh = await loadPMXAsync(url);
+      polishMaterials(mesh);
+      mesh.frustumCulled = false; mesh.traverse((c) => { c.frustumCulled = false; });
+      mesh.updateMatrixWorld(true);
+      const boneByName = new Map((mesh.skeleton?.bones || []).map((b) => [b.name, b]));
+      const headBone = boneByName.get('頭');
+      const headBindPos = new THREE.Vector3();
+      if (headBone) headBone.getWorldPosition(headBindPos);
+      const jaw = computeFaceJawAnchorLocal(mesh, headBindPos);
+
+      const geo = mesh.geometry, vCount = geo.attributes.position.count, src = geo.index.array;
+      const mats = Array.isArray(mesh.material) ? mesh.material : [mesh.material];
+      const keep = new Set(allowedHeadMats), out = [], groups = [];
+      for (const g of geo.groups) {
+        const start = out.length;
+        if (keep.has(mats[g.materialIndex]?.name || '')) {
+          for (let i = g.start; i < Math.min(src.length, g.start + g.count); i++) out.push(src[i]);
+        }
+        groups.push({ start, count: out.length - start, materialIndex: g.materialIndex });
+      }
+      geo.setIndex(vCount > 65535 ? new THREE.Uint32BufferAttribute(out, 1) : new THREE.Uint16BufferAttribute(out, 1));
+      geo.groups = groups;
+      const braidBone = boneByName.get('辫_0_1') || null;
+      const morphLen = mesh.morphTargetInfluences ? mesh.morphTargetInfluences.length : 0;
+      mesh.visible = false;
+      return {
+        slug, isVRM: false, mesh, headBone, chinLocalY: jaw.chinY, noseLocalZ: jaw.noseZ,
+        bothEyes: boneByName.get('両目') || null, bothEyesRest: boneByName.get('両目')?.quaternion.clone() || null,
+        clothRig: { drapeRoots: [], braidBone, braidRestQ: braidBone ? braidBone.quaternion.clone() : null },
+        morphDict: mesh.morphTargetDictionary || {}, smoothMorphs: new Float32Array(morphLen), targetMorphs: new Float32Array(morphLen)
+      };
+    }
+
+    function enrichClipsForHumanoid(humanoid, vrmOrFake) {
+      const clips = new Map(), restHips = humanoid.normalizedRestPose.hips.position;
+      for (const [animName, vrmAnim] of vrmaMap.entries()) {
+        const clip = createVRMAnimationClip(vrmAnim, vrmOrFake);
+        for (const tr of clip.tracks) {
+          if (tr.name.endsWith('.position')) {
+            const v = tr.values;
+            for (let i = 0; i < v.length; i += 3) {
+              v[i]   = restHips[0] + (v[i]   - restHips[0]) * 0.25;
+              v[i+2] = restHips[2] + (v[i+2] - restHips[2]) * 0.25;
+            }
+          }
+        }
+        clips.set(animName, clip);
+      }
+      const idle = clips.get('Idle'), donor = clips.get('LookAround');
+      if (idle && donor) {
+        const existing = new Set(idle.tracks.map((t) => t.name));
+        for (const tr of donor.tracks) {
+          if (!existing.has(tr.name) && tr.name.endsWith('.quaternion') && tr.values.length >= 4) {
+            const q = tr.values.slice(0, 4);
+            idle.tracks.push(new THREE.QuaternionKeyframeTrack(tr.name, [0, idle.duration], [...q, ...q]));
+          }
+        }
+      }
+      return clips;
+    }
+
+    async function buildPMXActor(slug, url, bodyOptions = null) {
+      const mesh = await loadPMXAsync(url);
+      polishMaterials(mesh);
+      mesh.frustumCulled = false; mesh.traverse((c) => { c.frustumCulled = false; });
+      mesh.updateMatrixWorld(true);
+      const boneByName = new Map((mesh.skeleton?.bones || []).map((b) => [b.name, b]));
+      const headBone = boneByName.get('頭') || null;
+      const headBindPos = new THREE.Vector3();
+      if (headBone) headBone.getWorldPosition(headBindPos);
+      const jaw = computeFaceJawAnchorLocal(mesh, headBindPos);
+      const bodyScale = (bodyOptions && headBone) ? (18.68 / Math.max(10.0, headBindPos.y)) : 1.0;
+
+      if (bodyOptions) stripHeadAndPropsFromBodyMesh(mesh, new Set(bodyOptions.hideMats || []));
+
+      let grantSolver = null;
+      try { grantSolver = grantHelper.createGrantSolver(mesh); } catch (_) {}
+      const clothRig = setupAnalyticalClothRig(mesh, boneByName);
+      alignArmsToTPose(boneByName, mesh);
+
+      const humanBonesMap = {};
+      const hips = boneByName.get('腰') || boneByName.get('センター');
+      if (hips) humanBonesMap.hips = { node: hips };
+      if (boneByName.has('上半身3') && boneByName.has('上半身2')) {
+        humanBonesMap.chest = { node: boneByName.get('上半身3') };
+        humanBonesMap.upperChest = { node: boneByName.get('上半身2') };
+      } else if (boneByName.has('上半身2')) {
+        humanBonesMap.chest = { node: boneByName.get('上半身2') };
+      }
+      for (const [vn, mn] of MMD_TO_VRM_BONES) {
+        const n = boneByName.get(mn);
+        if (n) humanBonesMap[vn] = { node: n };
+      }
+
+      const humanoid = new VRMHumanoid(humanBonesMap);
+      mesh.add(humanoid.normalizedHumanBonesRoot);
+      if (Math.abs(bodyScale - 1.0) > 0.001) mesh.scale.setScalar(bodyScale);
+      mesh.updateMatrixWorld(true);
+
+      // Reset non-humanoid MMD Grant deform bones each frame before grantSolver.update() (eliminates 60Hz spin!)
+      const humanSet = new Set(Object.values(humanBonesMap).map((v) => v.node));
+      const grantResetList = [];
+      if (grantSolver && Array.isArray(grantSolver.grants)) {
+        const sb = mesh.skeleton?.bones || [], seen = new Set();
+        for (const g of grantSolver.grants) {
+          if (seen.has(g.index)) continue;
+          seen.add(g.index);
+          const gb = sb[g.index];
+          if (gb && !humanSet.has(gb)) grantResetList.push({ bone: gb, restQ: gb.quaternion.clone() });
+        }
+      }
+
+      const mixer = new THREE.AnimationMixer(mesh);
+      const clips = enrichClipsForHumanoid(humanoid, { humanoid, meta: { metaVersion: '1' }, scene: mesh });
+      const actions = new Map([...clips.entries()].map(([k, c]) => [k, mixer.clipAction(c)]));
+      const morphLen = mesh.morphTargetInfluences ? mesh.morphTargetInfluences.length : 0;
+
+      const actor = {
+        slug, isVRM: false, vrmInstance: null, mesh, humanoid, mixer, actions,
+        currentAction: null, currentClipName: '', returnTimer: null,
+        grantSolver, grantResetList, clothRig,
+        waistCancelL: boneByName.get('腰キャンセル左') || null,
+        waistCancelR: boneByName.get('腰キャンセル右') || null,
+        morphDict: mesh.morphTargetDictionary || {},
+        smoothMorphs: new Float32Array(morphLen), targetMorphs: new Float32Array(morphLen),
+        bothEyes: boneByName.get('両目') || null, bothEyesRest: boneByName.get('両目')?.quaternion.clone() || null,
+        headBone, chinLocalY: jaw.chinY, noseLocalZ: jaw.noseZ, bodyScale,
+        neckNorm: humanoid.getNormalizedBoneNode('neck'), headNorm: humanoid.getNormalizedBoneNode('head')
+      };
+      playActorClip(actor, 'Idle', { loop: true, fade: 0.0 });
+      mixer.update(0.05); syncActorRig(actor);
+      return actor;
+    }
+
+    async function buildVRMActor(slug, url) {
+      const gltf = await vrmModelLoader.loadAsync(url);
+      const vrm = gltf.userData.vrm;
+      VRMUtils.removeUnnecessaryVertices(gltf.scene);
+      if (vrm.meta?.metaVersion === '0') VRMUtils.rotateVRM0(vrm);
+      const mesh = vrm.scene;
+      mesh.traverse((c) => { c.frustumCulled = false; });
+      mesh.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(mesh);
+      mesh.scale.setScalar(20.5 / Math.max(0.2, box.max.y - box.min.y));
+      mesh.updateMatrixWorld(true);
+      const mixer = new THREE.AnimationMixer(mesh);
+      const clips = enrichClipsForHumanoid(vrm.humanoid, vrm);
+      const actions = new Map([...clips.entries()].map(([k, c]) => [k, mixer.clipAction(c)]));
+      const actor = {
+        slug, isVRM: true, vrmInstance: vrm, mesh, humanoid: vrm.humanoid, mixer, actions,
+        currentAction: null, currentClipName: '', returnTimer: null,
+        neckNorm: vrm.humanoid.getNormalizedBoneNode('neck'), headNorm: vrm.humanoid.getNormalizedBoneNode('head')
+      };
+      playActorClip(actor, 'Idle', { loop: true, fade: 0.0 });
+      mixer.update(0.05); vrm.update(0.016);
+      return actor;
+    }
+
+    const _savedHeadQ = new THREE.Quaternion(), _savedNeckQ = new THREE.Quaternion();
+    const _gazeQ = new THREE.Quaternion(), _gazeEuler = new THREE.Euler();
+    const _meshWQ = new THREE.Quaternion(), _parWQ = new THREE.Quaternion(), _boneWQ = new THREE.Quaternion();
+    const _deltaWQ = new THREE.Quaternion(), _slerpWQ = new THREE.Quaternion(), _newWQ = new THREE.Quaternion();
+    const _braidQ = new THREE.Quaternion(), _braidEuler = new THREE.Euler();
+    const _pFrom = new THREE.Vector3(), _pTo = new THREE.Vector3(), _curDir = new THREE.Vector3(), _targetDir = new THREE.Vector3();
+    const _bodyHeadPos = new THREE.Vector3(), _bodyHeadQuat = new THREE.Quaternion(), _headShift = new THREE.Vector3(), _targetHeadPos = new THREE.Vector3();
+    const _unitScale = new THREE.Vector3(1, 1, 1), _targetHeadMat = new THREE.Matrix4(), _invParMat = new THREE.Matrix4(), _localHeadMat = new THREE.Matrix4();
+
+    function applyAnalyticalClothDrape(actor) {
+      const rig = actor.clothRig;
+      if (!rig) return;
+      actor.mesh.getWorldQuaternion(_meshWQ);
+      const breeze = Math.sin(totalTime * 1.12) * 0.008;
+      for (const dr of rig.drapeRoots) {
+        dr.bone.quaternion.copy(dr.restLocalQ);
+        dr.bone.updateWorldMatrix(true, false); dr.child.updateWorldMatrix(true, false);
+        dr.bone.getWorldPosition(_pFrom); dr.child.getWorldPosition(_pTo);
+        _curDir.copy(_pTo).sub(_pFrom).normalize();
+        _targetDir.copy(dr.baseCharDir);
+        _targetDir.x += breeze + smoothYawLag * 0.42;
+        _targetDir.normalize().applyQuaternion(_meshWQ);
+        if (_curDir.dot(_targetDir) < -0.94) { _targetDir.z += 0.28; _targetDir.normalize(); }
+        _deltaWQ.setFromUnitVectors(_curDir, _targetDir);
+        _slerpWQ.identity().slerp(_deltaWQ, dr.weight);
+        dr.bone.parent.getWorldQuaternion(_parWQ); dr.bone.getWorldQuaternion(_boneWQ);
+        _newWQ.copy(_slerpWQ).multiply(_boneWQ);
+        dr.bone.quaternion.copy(_parWQ.invert().multiply(_newWQ));
+        dr.bone.updateWorldMatrix(true, true);
+      }
+      if (rig.braidBone && rig.braidRestQ) {
+        _braidEuler.set(0.014 + Math.sin(totalTime * 1.12 + 0.9) * 0.007, 0, breeze * 0.75 + smoothYawLag * 0.32, 'XYZ');
+        rig.braidBone.quaternion.copy(rig.braidRestQ).multiply(_braidQ.setFromEuler(_braidEuler));
+        rig.braidBone.updateWorldMatrix(true, true);
+      }
+    }
+
+    function syncActorRig(actor) {
+      const hasH = !!actor.headNorm, hasN = !!actor.neckNorm;
+      if (hasH) { _savedHeadQ.copy(actor.headNorm.quaternion); _gazeEuler.set(-smoothGY * 0.13, smoothGX * 0.22, -smoothGX * 0.04, 'YXZ'); actor.headNorm.quaternion.multiply(_gazeQ.setFromEuler(_gazeEuler)); }
+      if (hasN) { _savedNeckQ.copy(actor.neckNorm.quaternion); _gazeEuler.set(-smoothGY * 0.07, smoothGX * 0.12, 0, 'YXZ'); actor.neckNorm.quaternion.multiply(_gazeQ.setFromEuler(_gazeEuler)); }
+      actor.humanoid.update();
+      if (hasH) actor.headNorm.quaternion.copy(_savedHeadQ);
+      if (hasN) actor.neckNorm.quaternion.copy(_savedNeckQ);
+      if (actor.isVRM) { actor.mesh.updateMatrixWorld(true); return; }
+      if (actor.bothEyes && actor.bothEyesRest) {
+        _gazeEuler.set(-smoothGY * 0.065, smoothGX * 0.10, 0, 'YXZ');
+        actor.bothEyes.quaternion.copy(actor.bothEyesRest).multiply(_gazeQ.setFromEuler(_gazeEuler));
+      }
+      if (actor.grantResetList) { for (const it of actor.grantResetList) it.bone.quaternion.copy(it.restQ); }
+      if (actor.grantSolver) actor.grantSolver.update();
+      if (actor.waistCancelL) actor.waistCancelL.quaternion.identity();
+      if (actor.waistCancelR) actor.waistCancelR.quaternion.identity();
+      actor.mesh.updateMatrixWorld(true);
+      applyAnalyticalClothDrape(actor);
+    }
+
+    function syncGraftedHeadRig(bodyActor, headRig) {
+      if (!bodyActor?.headBone || !headRig?.headBone) return;
+      bodyActor.headBone.getWorldPosition(_bodyHeadPos);
+      bodyActor.headBone.getWorldQuaternion(_bodyHeadQuat);
+      const dy = (bodyActor.chinLocalY * bodyActor.bodyScale - headRig.chinLocalY) * 0.85;
+      const dz = (bodyActor.noseLocalZ * bodyActor.bodyScale - headRig.noseLocalZ);
+      _headShift.set(0, dy, dz).applyQuaternion(_bodyHeadQuat);
+      _targetHeadPos.copy(_bodyHeadPos).add(_headShift);
+      _targetHeadMat.compose(_targetHeadPos, _bodyHeadQuat, _unitScale);
+      headRig.mesh.updateWorldMatrix(true, false);
+      if (headRig.headBone.parent) {
+        headRig.headBone.parent.updateWorldMatrix(true, false);
+        _localHeadMat.copy(_invParMat.copy(headRig.headBone.parent.matrixWorld).invert()).multiply(_targetHeadMat);
+      } else {
+        _localHeadMat.copy(_targetHeadMat);
+      }
+      _localHeadMat.decompose(headRig.headBone.position, headRig.headBone.quaternion, headRig.headBone.scale);
+      if (headRig.bothEyes && headRig.bothEyesRest) {
+        _gazeEuler.set(-smoothGY * 0.065, smoothGX * 0.10, 0, 'YXZ');
+        headRig.bothEyes.quaternion.copy(headRig.bothEyesRest).multiply(_gazeQ.setFromEuler(_gazeEuler));
+      }
+      headRig.headBone.updateWorldMatrix(true, true);
+      applyAnalyticalClothDrape(headRig);
+    }
+
+    function playActorClip(actor, name, { loop = true, fade = 0.30, leadIn = 0.0, fallback = '' } = {}) {
+      const next = actor.actions.get(name);
+      if (!next) return;
+      if (loop && actor.currentClipName === name && actor.currentAction === next && next.isRunning()) return;
+      if (actor.returnTimer) { clearTimeout(actor.returnTimer); actor.returnTimer = null; }
+      const loopMode = !loop ? THREE.LoopOnce : (name === 'Idle' ? THREE.LoopRepeat : THREE.LoopPingPong);
+      const speed = (name === 'Idle') ? 0.85 : (loop ? 0.68 : 0.88);
+      for (const [, act] of actor.actions.entries()) {
+        if (act !== next && act.isRunning()) { if (fade > 0.001) act.fadeOut(fade); else act.stop(); }
+      }
+      next.enabled = true; next.reset();
+      const dur = next.getClip().duration;
+      if (leadIn > 0 && dur > leadIn + 0.35) next.time = leadIn;
+      next.setLoop(loopMode, loop ? Infinity : 1);
+      next.clampWhenFinished = !loop;
+      next.setEffectiveTimeScale(speed).setEffectiveWeight(1.0);
+      if (fade > 0.001 && actor.currentAction && actor.currentAction !== next) next.fadeIn(fade);
+      next.play();
+      actor.currentAction = next; actor.currentClipName = name;
+      if (!loop && fallback) {
+        const rf = 0.38;
+        actor.returnTimer = setTimeout(() => { actor.returnTimer = null; actor.currentClipName = ''; playActorClip(actor, fallback, { loop: true, fade: rf }); }, Math.max(280, ((dur - leadIn - rf) / speed) * 1000));
+      }
+    }
+
+    function updateExpressions(target, t) {
+      if (blinkStart < 0 && t >= nextBlinkAt) blinkStart = t;
+      let bw = 0;
+      if (blinkStart >= 0) {
+        const be = t - blinkStart;
+        if (be < 0.18) bw = Math.sin((be / 0.18) * Math.PI);
+        else { blinkStart = -1; nextBlinkAt = t + 3.0 + Math.random() * 3.5; }
+      }
+      if (target.isVRM && target.vrmInstance?.expressionManager) {
+        const em = target.vrmInstance.expressionManager;
+        em.setValue('happy', currentMood === 'happy' ? 0.9 : 0);
+        em.setValue('blinkLeft', currentMood === 'wink' ? 0.95 : (currentMood === 'happy' ? 0 : bw));
+        em.setValue('blinkRight', currentMood === 'happy' ? 0 : bw);
+        return;
+      }
+      const inf = target.mesh.morphTargetInfluences;
+      if (!inf || !target.targetMorphs) return;
+      target.targetMorphs.fill(0);
+      const setM = (n, v) => { const i = target.morphDict[n]; if (i !== undefined) target.targetMorphs[i] = v; };
+      if (currentMood === 'happy') { setM('笑い', 0.88); setM('にこり', 0.5); bw = 0; }
+      else if (currentMood === 'wink') { setM('ウィンク', 0.92); bw = 0; }
+      else if (currentMood === 'focused') { setM('真面目', 0.45); }
+      const rate = Math.min(1, lastStepDt * 9.5), bi = target.morphDict['まばたき'];
+      for (let i = 0; i < inf.length; i++) {
+        if (i === bi) continue;
+        target.smoothMorphs[i] += (target.targetMorphs[i] - target.smoothMorphs[i]) * rate;
+        inf[i] = target.smoothMorphs[i];
+      }
+      if (bi !== undefined) inf[bi] = bw;
+    }
+
+    function fitCameraToActive() {
+      if (!activeRenderActor) return;
+      activeRenderActor.mesh.updateMatrixWorld(true);
+      const box = new THREE.Box3().setFromObject(activeRenderActor.mesh);
+      if (activeHeadRig) { activeHeadRig.mesh.updateMatrixWorld(true); box.expandByObject(activeHeadRig.mesh); }
+      const size = new THREE.Vector3(); box.getSize(size);
+      const visibleH = Math.max(12.0, size.y) / 0.81;
+      const dist = (visibleH * 0.5) / Math.tan(THREE.MathUtils.degToRad(camera.fov) * 0.5);
+      const camY = box.min.y + visibleH * 0.475;
+      camera.position.set(0, camY, dist * 1.04);
+      camera.lookAt(0, camY, 0);
+      camera.updateProjectionMatrix();
+    }
+
+    function syncActiveVisuals() {
+      if (!activeRenderActor) return;
+      syncActorRig(activeRenderActor);
+      if (activeHeadRig) { syncGraftedHeadRig(activeRenderActor, activeHeadRig); updateExpressions(activeHeadRig, totalTime); }
+      else { updateExpressions(activeRenderActor, totalTime); }
+    }
+
+    function showVisiblePair(bodyAct, headRig = null) {
+      for (const [, a] of actors) a.mesh.visible = (a === bodyAct);
+      for (const [, b] of outfitBodies) b.mesh.visible = (b === bodyAct);
+      for (const [, h] of headRigs) h.mesh.visible = (h === headRig);
+      activeRenderActor = bodyAct;
+      activeHeadRig = headRig;
+      renderer.outputColorSpace = bodyAct.isVRM ? THREE.SRGBColorSpace : THREE.LinearSRGBColorSpace;
+      syncActiveVisuals();
+      fitCameraToActive();
+    }
+
+    function showBubble(text, style = 'working', hideMs = 0) {
+      if (bubbleHideTimer) { clearTimeout(bubbleHideTimer); bubbleHideTimer = null; }
+      if (!text) { bubbleEl.className = ''; return; }
+      bubbleTextEl.textContent = text;
+      bubbleEl.className = `visible ${style}`;
+      if (hideMs > 0) bubbleHideTimer = setTimeout(() => { bubbleEl.className = ''; }, hideMs);
+    }
+
+    window.petAPI = {
+      loadExternalModel: async (slug, url, ext, title) => {
+        if (!actors.has(slug)) {
+          showBubble(`👗 Loading ${title}…`, 'working', 0);
+          const act = ext === 'vrm' ? await buildVRMActor(slug, url) : await buildPMXActor(slug, url);
+          actors.set(slug, act); rootGroup.add(act.mesh);
+          if (!discoveredOrder.includes(slug)) discoveredOrder.push(slug);
+        }
+        activeSlug = slug;
+        bridge({ type: 'activeChanged', slug });
+        showVisiblePair(actors.get(slug), null);
+        showBubble(`✨ ${title}`, 'completed', 2000);
+      },
+      cycleOutfit: async () => {
+        const wc = wardrobeChars.get(activeSlug);
+        if (!wc || !wc.outfits || wc.outfits.length <= 1) {
+          showBubble('💡 Configure wardrobe/wardrobe.json for multi-3D outfit grafting', 'completed', 2400);
+          return;
+        }
+        wc.outfitIdx = ((wc.outfitIdx || 0) + 1) % wc.outfits.length;
+        const spec = wc.outfits[wc.outfitIdx];
+        if (!spec.bodyPmx) {
+          showVisiblePair(actors.get(activeSlug), null);
+        } else {
+          const bKey = `${activeSlug}_${spec.key}`;
+          if (!outfitBodies.has(bKey)) {
+            const bAct = await buildPMXActor(bKey, `./wardrobe/${spec.bodyPmx}`, { hideMats: spec.hideMats || [] });
+            outfitBodies.set(bKey, bAct); rootGroup.add(bAct.mesh);
+          }
+          showVisiblePair(outfitBodies.get(bKey), headRigs.get(activeSlug));
+        }
+        showBubble(`👗 ${spec.title}`, 'completed', 2200);
+      },
+      updateBubbleText: (label, style = 'working') => showBubble(label, style, 0),
+      setAgentState: (state, label) => {
+        const act = activeRenderActor; if (!act) return;
+        const map = { thinking: ['Thinking','focused',label||'🤔 Thinking…'], working: ['Idle','focused',label||'⚡ Working…'], approval: ['Goodbye','neutral',label||'✋ Waiting for Allow'], completed: ['Clapping','happy',label||'🎉 Completed!'], sleepy: ['Sleepy','neutral',''] };
+        const [clip, mood, txt] = map[state] || ['Idle','neutral',''];
+        returnClipName = state === 'completed' ? 'Idle' : clip;
+        currentMood = mood;
+        playActorClip(act, clip, { loop: state !== 'completed', fade: 0.38, fallback: 'Idle' });
+        showBubble(txt, state, state === 'completed' ? 3500 : 0);
+      },
+      triggerPose: (poseKey, txt = '') => {
+        const act = activeRenderActor; if (!act) return;
+        const m = { wave: ['Goodbye','happy'], wink: ['Blush','wink'], thinking: ['Thinking','focused'], completed: ['Clapping','happy'], jump: ['Jump','happy'], stretch: ['Relax','happy'], sleepy: ['Sleepy','neutral'] };
+        const [c, mood] = m[poseKey] || ['Goodbye','happy'];
+        currentMood = mood; moodTimer = 2.2;
+        playActorClip(act, c, { loop: false, fade: 0.10, fallback: returnClipName });
+        if (txt) showBubble(txt, 'completed', 2000);
+      },
+      setCursorGaze: (nx, ny) => { gazeX = nx; gazeY = ny; }
+    };
+
+    let pDown = false, orbit = false, dScreen = { x: 0, y: 0 }, moved = 0;
+    canvas.addEventListener('mousedown', (e) => { pDown = true; orbit = e.altKey; dScreen = { x: e.screenX, y: e.screenY }; moved = 0; bridge({ type: 'dragStart', orbit }); });
+    window.addEventListener('mousemove', (e) => {
+      if (!pDown) return;
+      moved = Math.hypot(e.screenX - dScreen.x, e.screenY - dScreen.y);
+      if (orbit) targetYaw += e.movementX * 0.022;
+      else if (moved > 3) bridge({ type: 'dragMove' });
+    });
+    window.addEventListener('mouseup', (e) => {
+      if (!pDown) return; pDown = false;
+      if (moved <= 4 && e.button === 0) {
+        if (e.shiftKey) window.petAPI.cycleOutfit();
+        else if (e.detail >= 2 && discoveredOrder.length > 1) {
+          const nxt = discoveredOrder[(discoveredOrder.indexOf(activeSlug) + 1) % discoveredOrder.length];
+          showVisiblePair(actors.get(nxt), null); activeSlug = nxt; bridge({ type: 'activeChanged', slug: nxt });
+        } else window.petAPI.triggerPose('wave', '✨ Hi!');
+      }
+    });
+    window.addEventListener('wheel', (e) => {
+      e.preventDefault();
+      if (Math.abs(e.deltaX) > Math.abs(e.deltaY) * 1.15) targetYaw += e.deltaX * 0.016;
+      else bridge({ type: 'scrollZoom', deltaY: -e.deltaY });
+    }, { passive: false });
+    window.addEventListener('resize', () => { camera.aspect = window.innerWidth / Math.max(1, window.innerHeight); camera.updateProjectionMatrix(); renderer.setSize(window.innerWidth, window.innerHeight); fitCameraToActive(); });
+
+    const clock = new THREE.Clock(), tmpV = new THREE.Vector3();
+    let totalTime = 0, hitAcc = 0;
+
+    function animate() {
+      requestAnimationFrame(animate);
+      const dt = Math.min(0.033, Math.max(0.001, clock.getDelta()));
+      lastStepDt = dt; totalTime += dt;
+      if (moodTimer > 0 && (moodTimer -= dt) <= 0) currentMood = 'neutral';
+      smoothGX += (gazeX - smoothGX) * Math.min(1, dt * 8.0);
+      smoothGY += (gazeY - smoothGY) * Math.min(1, dt * 8.0);
+      prevYaw = currentYaw;
+      currentYaw += (targetYaw - currentYaw) * Math.min(1, dt * 12.0);
+      rootGroup.rotation.y = currentYaw;
+      smoothYawLag += (Math.max(-0.14, Math.min(0.14, -((currentYaw - prevYaw) / dt) * 0.045)) - smoothYawLag) * Math.min(1, dt * 10.0);
+
+      if (activeRenderActor) {
+        activeRenderActor.mixer.update(dt);
+        if (activeRenderActor.isVRM && activeRenderActor.vrmInstance) {
+          syncActorRig(activeRenderActor); updateExpressions(activeRenderActor, totalTime); activeRenderActor.vrmInstance.update(dt);
+        } else syncActiveVisuals();
+      }
+      renderer.render(scene, camera);
+
+      if ((hitAcc += dt) >= 0.25 && activeRenderActor) {
+        hitAcc = 0;
+        const box = new THREE.Box3().setFromObject(activeRenderActor.mesh);
+        if (activeHeadRig) box.expandByObject(activeHeadRig.mesh);
+        let minX = 1, maxX = 0, minY = 1, maxY = 0;
+        for (const [x,y,z] of [[box.min.x,box.min.y,box.min.z],[box.max.x,box.max.y,box.max.z],[box.min.x,box.max.y,box.min.z],[box.max.x,box.min.y,box.max.z]]) {
+          tmpV.set(x,y,z).project(camera);
+          const sx = (tmpV.x + 1) * 0.5, sy = (1 - tmpV.y) * 0.5;
+          minX = Math.min(minX, sx); maxX = Math.max(maxX, sx); minY = Math.min(minY, sy); maxY = Math.max(maxY, sy);
+        }
+        bridge({ type: 'hitBox', body: { minX: Math.max(0, minX - 0.04), maxX: Math.min(1, maxX + 0.04), minY: Math.max(0, minY - 0.04), maxY: Math.min(1, maxY + 0.04) } });
+      }
+    }
+
+    async function bootstrap() {
+      await Promise.all(VRMA_NAMES.map(async (n) => {
+        const g = await gltfLoader.loadAsync(`./vrma/${n}.vrma`);
+        if (g.userData.vrmAnimations?.[0]) vrmaMap.set(n, g.userData.vrmAnimations[0]);
+      }));
+      const catalog = await (await fetch('./api/catalog.json')).json();
+
+      if (catalog.wardrobeConfig?.characters?.length) {
+        for (const ch of catalog.wardrobeConfig.characters) {
+          const act = await buildPMXActor(ch.slug, `./wardrobe/${ch.pmx}`);
+          actors.set(ch.slug, act); rootGroup.add(act.mesh); discoveredOrder.push(ch.slug);
+          if (ch.headMats?.length) {
+            const hr = await buildCharacterHeadRig(ch.slug, `./wardrobe/${ch.pmx}`, ch.headMats);
+            headRigs.set(ch.slug, hr); rootGroup.add(hr.mesh);
+          }
+          wardrobeChars.set(ch.slug, { ...ch, outfitIdx: 0 });
+        }
+      } else if (catalog.models?.length) {
+        for (const m of catalog.models) {
+          const act = m.ext === 'vrm' ? await buildVRMActor(m.slug, m.url) : await buildPMXActor(m.slug, m.url);
+          actors.set(m.slug, act); rootGroup.add(act.mesh); discoveredOrder.push(m.slug);
+        }
+      }
+
+      if (discoveredOrder.length) {
+        activeSlug = discoveredOrder[0];
+        bridge({ type: 'activeChanged', slug: activeSlug });
+        showVisiblePair(actors.get(activeSlug), null);
+      } else {
+        showBubble('📁 Drop any .vrm or .pmx into wardrobe/', 'approval', 0);
+      }
+      clock.getDelta();
+      animate();
+    }
+
+    bootstrap();
+  </script>
+</body>
+</html>
