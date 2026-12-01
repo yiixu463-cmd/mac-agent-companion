@@ -1,0 +1,25 @@
+{
+  "characters": [
+    {
+      "slug": "char_a",
+      "title": "⚡ Character A",
+      "pmx": "characters/char_a/model.pmx",
+      "headMats": ["面", "面2", "二重", "白目", "睫", "眉", "口舌", "齒", "目", "发", "发sph+", "发饰", "发饰2", "星目"],
+      "outfits": [
+        { "key": "default", "title": "Default Outfit", "bodyPmx": null },
+        {
+          "key": "qipao",
+          "title": "🖤 Qipao Evening Dress",
+          "bodyPmx": "outfits/qipao/body.pmx",
+          "hideMats": ["颜", "颜2", "白目", "目", "二重", "睫", "口舌", "齿", "眉", "星目", "髮", "髮+", "头饰", "头饰2"]
+        },
+        {
+          "key": "maid",
+          "title": "🎀 Maid Dress",
+          "bodyPmx": "outfits/maid/body.pmx",
+          "hideMats": ["颜", "颜2", "眉", "白目", "口舌", "齿", "目", "口线", "睫", "二重影", "二重", "髮", "髮+", "头饰", "尾"]
+        }
+      ]
+    }
+  ]
+}
