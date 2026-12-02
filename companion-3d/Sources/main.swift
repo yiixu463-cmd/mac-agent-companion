@@ -178,6 +178,8 @@ final class LocalAssetServer {
         case "png": mime = "image/png"
         case "bmp": mime = "image/bmp"
         case "jpg", "jpeg": mime = "image/jpeg"
+        case "wav": mime = "audio/wav"
+        case "mp3": mime = "audio/mpeg"
         default: mime = "application/octet-stream"
         }
 
@@ -253,6 +255,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var followMouse: Bool = true
     private var linkAgentStatus: Bool = true
     private var semiTransparent: Bool = false
+    private var voiceEnabled: Bool = (UserDefaults.standard.object(forKey: "companionVoiceEnabled") as? Bool) ?? true
 
     private var activeSlug: String = ""
     private var lastSentMouse: NSPoint = .zero
@@ -326,6 +329,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         panel.isReleasedWhenClosed = false
 
         let cfg = WKWebViewConfiguration()
+        cfg.mediaTypesRequiringUserActionForPlayback = []
         cfg.userContentController.add(self, name: "petBridge")
         webView = PassthroughWKWebView(frame: NSRect(x: 0, y: 0, width: winW, height: winH), configuration: cfg)
         webView.autoresizingMask = [.width, .height]
@@ -359,9 +363,14 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
 
     private func buildMenu() -> NSMenu {
         let menu = NSMenu()
-        let header = NSMenuItem(title: "双击切角色 · Shift+单击切服装 · 双指横滑360°旋转", action: nil, keyEquivalent: "")
+        let header = NSMenuItem(title: "双击切角色 · Shift+单击换装 · Option+单击静音", action: nil, keyEquivalent: "")
         header.isEnabled = false
         menu.addItem(header)
+
+        let muteTitle = voiceEnabled ? "🔇 一键静音桌宠 (Option+单击)" : "🔊 恢复桌宠语音（当前已静音）"
+        let muteItem = NSMenuItem(title: muteTitle, action: #selector(toggleVoiceMode), keyEquivalent: "m")
+        muteItem.target = self
+        menu.addItem(muteItem)
         menu.addItem(.separator())
 
         let models = server.scanModels()
@@ -456,8 +465,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             }
         case "activateAgent":
             activateCodingAgentApp()
+        case "toggleMute":
+            toggleVoiceMode()
         case "activeChanged":
             if let s = dict["slug"] as? String { activeSlug = s }
+            if !voiceEnabled {
+                webView.evaluateJavaScript("window.petAPI && window.petAPI.setVoiceEnabled(false);", completionHandler: nil)
+            }
         case "hitBox":
             if let b = dict["body"] as? [String: Double] {
                 webView.bodyHitRect = NormRect(
@@ -696,6 +710,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     @objc private func toggleAlpha() {
         semiTransparent.toggle()
         panel.alphaValue = semiTransparent ? 0.82 : 1.0
+    }
+    @objc private func toggleVoiceMode() {
+        voiceEnabled.toggle()
+        UserDefaults.standard.set(voiceEnabled, forKey: "companionVoiceEnabled")
+        let flag = voiceEnabled ? "true" : "false"
+        webView.evaluateJavaScript("window.petAPI && window.petAPI.setVoiceEnabled(\(flag));", completionHandler: nil)
     }
     @objc private func quitApp() { NSApp.terminate(nil) }
 }
