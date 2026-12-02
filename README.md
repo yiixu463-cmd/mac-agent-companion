@@ -1,6 +1,6 @@
-# MacAgentCompanion · Mac 刘海静默授权守卫 & 原生 3D 动捕桌宠引擎
+# MacAgentCompanion v2 · Mac 刘海真弹窗守卫 & 3D 实时对口型语音桌宠引擎
 
-> **Silent MacBook Notch `Allow` Guard + Zero-Xcode Native macOS 3D (`.vrm` / `.pmx`) Desktop Companion with True 3D Skeletal Outfit Grafting**
+> **Zero-Audio Blocking MacBook Notch `Allow` Guard + Native macOS 3D (`.vrm` / `.pmx`) Desktop Companion with True 3D Skeletal Outfit Grafting, 60fps WebAudio Vowel Lip-Sync & Local 48kHz MLX Voice Engine**
 
 [![Platform](https://img.shields.io/badge/macOS-13.0%2B-black?logo=apple)](#)
 [![License: MIT](https://img.shields.io/badge/License-MIT-purple.svg)](./LICENSE)
@@ -8,18 +8,18 @@
 
 ---
 
-## ✨ Why This Exists / 为什么做这个？
+## ✨ What's New in v2.0 / v2.0 核心升级
 
-When running AI coding agents (Google Antigravity, Claude Code, Codex) in the background while watching videos or browsing, two things drive developers crazy:
-1. **Missed `Allow` Prompts vs. Notification Spam**: Existing notch/hook plugins either chime & pop up on every routine auto-approved step, or stay stuck on *"Pending"* even after you click `Allow`.
-2. **Rigid or Glitchy Desktop Companions**: Bridging **VRM 1.0 human motion-capture (`.vrma`)** onto **MMD (`.pmx`)** models normally explodes in two ways — Bullet rigid-body capsules convulse at 60–120Hz due to zero damping & thigh-skirt overlap, and MMD's `GrantSolver` (`付与骨`) accumulates `quaternion.multiply()` every frame (`178.9°/frame` limb spinning).
-
-This repo packages both solutions cleanly in ~3.5 MB with **zero Xcode project bloat**:
-
-| Module | What It Does |
-| :--- | :--- |
-| **`notch-guard/`** | **100% Silent MacBook Notch Guard** (bridges to [CodeIsland](https://github.com/wxtsky/CodeIsland)). Cross-checks transcript wait duration against macOS `ps` process table & background task logs. Zero alerts on auto-approved commands; expands silently **only** when genuinely blocked on `Allow` / question prompts, and clears within **0.5s** once clicked. |
-| **`companion-3d/`** | **Native AppKit Click-Through Floating Panel + Three.js 3D Engine**. Supports both `.vrm` and `.pmx` models, 51-bone VRM 1.0 motion-capture retargeting (`0.09°/frame` measured smoothness), analytical collision-free sleeve/hair gravity drape, live IDE state bubbles, and **True 3D Skeletal Head-on-Body Outfit Grafting**. |
+1. **True Blocking MacBook Notch Card Pop-Down (`notch-guard/agy-watch.py` v2)**:
+   - Replaced fire-and-forget `Notification` events (which only lit a tiny dot on the collapsed bar) with held Unix-socket **`PermissionRequest`** connections via `codeisland-bridge` — physically sliding open the full MacBook Notch approval card!
+   - Enforces `smartSuppress = false` & `hideInFullscreen = false` so alerts **never** get silently swallowed when you're viewing a browser tab or another chat tab inside Antigravity.
+   - **Multi-Session & Browser Subagent Concurrency**: Monitors **all** active conversations and `webview_browser` subagents concurrently (catches Bilibili/Xiaohongshu file-upload & site-access prompts, `ask_question`, out-of-workspace `write_file`/`edit_file`, MCP gates, and `run_command` via exact `language_server` `ps -axww` child-process detection).
+   - **0.3s Auto-Collapse + Click-to-Focus**: Closes the held socket within `0.3s` once approved in Antigravity, or brings Antigravity straight to front if you click `Allow` on the Notch card.
+2. **Real-Time 60fps 3D Vowel Lip-Sync (`あ/い/う/お` & VRM `aa/ih/ou`)**:
+   - WebAudio `AnalyserNode` splits live speech audio into low/mid/high formant bands every frame, driving smooth, syllable-accurate mouth articulation on **both** native `.pmx`/`.vrm` heads and grafted 3D outfit head rigs!
+3. **100% Offline 48kHz Apple Silicon MLX Voice Engine (`companion-3d/voice_engine.py`)**:
+   - Supports **VoiceDesign** (generate original commercial-safe 48kHz voices from text descriptions via `VoxCPM2-8bit`) or **Bring-Your-Own Reference Audio** locally on Apple Silicon.
+   - Zero-latency local voice pack playback (`wardrobe/voices/*.wav`) + live custom-text speech dialog + **`Option (⌥) + Click`** 0ms 1-click mute persisted in `UserDefaults`.
 
 ---
 
@@ -27,24 +27,25 @@ This repo packages both solutions cleanly in ~3.5 MB with **zero Xcode project b
 
 ```mermaid
 flowchart LR
-    A["Antigravity / AI Agent Logs & OS ps Table"] --> B["notch-guard (agy-watch.py)"]
-    A --> C["companion-3d (Swift Background Watcher)"]
-    B -->|"Only on genuine Allow block (0.5s auto-clear)"| D["MacBook Notch (CodeIsland)"]
-    C -->|"Debounced State + Decoupled Bubble Text"| E["PassthroughWKWebView (Click-Through)"]
-    E --> F["VRM 1.0 Mocap + PMX Grant Reset + Analytical Silk Drape + 3D Head Grafting"]
+    A["Antigravity Multi-Session Logs + Bridge Hook Log + OS ps -axww"] --> B["notch-guard (agy-watch.py v2)"]
+    A --> C["companion-3d (Native AppKit Watcher)"]
+    B -->|"Held PermissionRequest Socket (0.3s Auto-Collapse)"| D["MacBook Notch Card (CodeIsland)"]
+    C -->|"Debounced State + Decoupled Bubble + Audio Trigger"| E["PassthroughWKWebView (Click-Through)"]
+    E --> F["VRM 1.0 Mocap + PMX Grant Reset + 3D Head Grafting + 60fps WebAudio Lip-Sync"]
+    G["Local 48kHz MLX Voice Engine (voice_engine.py)"] -->|"BYO-Voice / VoiceDesign WAV"| E
 ```
 
-### Key 3D Engineering Highlights / 核心技术细节
-- **Eliminating MMD `GrantSolver` Limb Spin (`178.9°/frame → 0.09°/frame`)**: `VRMHumanoid` updates the 51 humanoid bones while `GrantSolver.addGrantRotation` multiplies onto MMD deform/twist helper bones (`左足D`, `右足D`, `左ひざD`, `捩`). Resetting non-humanoid grant targets to `restQ` prior to `grantSolver.update()` eliminates 60Hz rotational accumulation.
-- **Collision-Free Analytical Cloth Drape**: Replaces unstable zero-damping Bullet rigid-body skirt/thigh capsule collisions with deterministic world-gravity vector alignment + critically-damped turn-rate sway inertia.
-- **True 3D Outfit Grafting (Not Texture Recoloring!)**: Strips `頭`-weighted triangles (face, hair, hats, and donor ears sharing body skin material slots) directly from the donor outfit `.pmx` index buffer while preserving the neck cylinder (`首`), then locks the base character's authentic 3D Head+Hair+Morph `SkinnedMesh` onto the outfit body's animated `頭` bone via bind-pose `(chinMinY, noseMinZ)` 3D anchor alignment.
-- **Pixel-Accurate Click-Through**: `PassthroughWKWebView` projects the live 3D bounding box into normalized window space at 5Hz so transparent pixels around the character pass mouse clicks straight through to underlying windows.
+### Core 3D Engineering Highlights / 核心技术细节
+- **Eliminating MMD `GrantSolver` Limb Spin (`178.9°/frame → 0.09°/frame`)**: Resets non-humanoid MMD deform/twist helper bones (`左足D`, `右足D`, `左ひざD`, `捩`) to `restQ` prior to `grantSolver.update()` every frame.
+- **Collision-Free Analytical Cloth Drape**: Deterministic world-gravity sleeve & hair drape with critically-damped turn-rate sway inertia (zero Bullet rigid-body explosion).
+- **True 3D Skeletal Outfit Grafting**: Strips `頭`-weighted triangles directly from donor `.pmx` body meshes while preserving the neck cylinder (`首`), then locks the character's Head+Hair+Morph `SkinnedMesh` via bind-pose `(chinMinY, noseMinZ)` 3D anchor alignment.
+- **60fps Formant Lip-Sync (`あ/い/う/お` / `aa/ih/ou`)**: Samples FFT energy bands (`180–650Hz` → `お/う`, `750–2250Hz` → `あ`, `2250–4500Hz` → `い`) with crisp `28Hz` mouth smoothing separate from eye-blink morphs.
 
 ---
 
 ## 🚀 Quick Start / 快速开始
 
-### 1. Silent Notch `Allow` Guard (Optional, requires [CodeIsland.app](https://github.com/wxtsky/CodeIsland))
+### 1. Silent Blocking Notch `Allow` Guard (Requires [CodeIsland.app](https://github.com/wxtsky/CodeIsland))
 ```bash
 ./notch-guard/install-notch-guard.sh
 ```
@@ -54,21 +55,26 @@ flowchart LR
 ./companion-3d/build.sh
 open ./companion-3d/MacAgentCompanion.app
 ```
-> On first build, `build.sh` automatically downloads an open-source sample `.vrm` avatar into `companion-3d/wardrobe/` so it works out of the box.
+> On first build, `build.sh` automatically fetches an open-source sample `.vrm` avatar into `companion-3d/wardrobe/`.
 
-### 3. Bring Your Own `.vrm` / `.pmx` Models & 3D Outfits / 导入任意模型与换装
-- **Drag & Drop**: Drop any `.vrm` file or `.pmx` folder (with its textures) into `companion-3d/wardrobe/`, or right-click the companion → **➕ 导入模型**.
-- **Interactions**:
-  - **Single-Click**: Instant motion-capture reaction (`Goodbye`, `Blush`, `Jump`)
-  - **Double-Click**: Cycle between characters in `wardrobe/`
-  - **`Shift` + Click**: Cycle true 3D grafted outfits (see [`companion-3d/wardrobe/wardrobe.example.json`](./companion-3d/wardrobe/wardrobe.example.json))
-  - **Two-Finger Horizontal Scroll** (or `Option` + Drag): 360° smooth orbit rotation
-  - **Two-Finger Vertical Scroll**: Smooth window resize (`170px – 430px`)
+### 3. Generate Your Own 48kHz Offline Voice Pack (Optional, Apple Silicon MLX)
+```bash
+pip install mlx-audio scipy numpy
+python3 ./companion-3d/voice_engine.py --pack --out-dir ./companion-3d/wardrobe/voices
+```
+> Or drop your own `.wav` clips (`greet.wav`, `poke1.wav`, `poke2.wav`, `outfit.wav`, `approval.wav`, `completed.wav`) into `companion-3d/wardrobe/voices/`.
+
+### 4. Mouse & Trackpad Controls / 快捷操作
+- **Single-Click**: Motion-capture reaction + voice line with 60fps 3D lip-sync
+- **Double-Click**: Cycle between characters in `wardrobe/`
+- **`Shift` + Click**: Cycle true 3D grafted outfits
+- **`Option (⌥)` + Click**: Instant 0ms Mute / Unmute (persisted across reboots)
+- **Two-Finger Horizontal Scroll** (or `Option` + Drag): 360° smooth orbit rotation
+- **Two-Finger Vertical Scroll**: Smooth window resize (`170px – 430px`)
 
 ---
 
-## 📜 Credits & License
-- Code licensed under [MIT](./LICENSE).
+## 📜 License & Asset Compliance / 版权与合规声明
+- Source code is licensed under [MIT](./LICENSE).
 - Bundled JS libraries: [Three.js](https://github.com/mrdoob/three.js) (MIT) and [@pixiv/three-vrm](https://github.com/pixiv/three-vrm) (MIT).
-- Sample motion-capture `.vrma` clips from open VRM animation repositories (`tk256ailab/vrm-viewer`, `kazakago/cc-mascot`).
-- **Note on Third-Party Character Models**: No copyrighted game character `.pmx` assets are included in this repository. Please respect the terms of use of respective IP holders (e.g., HoYoverse MMD fan-work guidelines) when loading your own local `.pmx` / `.vrm` models.
+- **No copyrighted third-party 3D models (`.pmx`) or voice-actor audio files are included in this repository.** All models and voice packs are Bring-Your-Own-Assets (`wardrobe/`). When using third-party models or voices locally, please strictly respect the original IP holders' guidelines and personality/voice rights.
