@@ -88,6 +88,63 @@
     let gazeX = 0, gazeY = 0, smoothGX = 0, smoothGY = 0, lastStepDt = 1 / 60;
     let currentMood = 'neutral', moodTimer = 0, nextBlinkAt = 2.0, blinkStart = -1, bubbleHideTimer = null, returnClipName = 'Idle';
 
+    // Real-time 60fps WebAudio AnalyserNode 3D Lip-Sync Engine (PMX あ/い/う/お & VRM aa/ih/ou)
+    let voiceEnabled = true, audioCtx = null, analyserNode = null, audioEl = null, freqBuf = null, timeBuf = null;
+    let isVoicePlaying = false, lipA = 0, lipI = 0, lipU = 0, lipO = 0, lastVoiceAt = 0;
+
+    function playVoiceClip(relUrl, { force = false, minGapMs = 900 } = {}) {
+      if (!voiceEnabled && !force) return;
+      const nowMs = performance.now();
+      if (!force && (nowMs - lastVoiceAt) < minGapMs) return;
+      lastVoiceAt = nowMs;
+      try {
+        if (!audioCtx) {
+          const Ctx = window.AudioContext || window.webkitAudioContext;
+          audioCtx = new Ctx();
+          analyserNode = audioCtx.createAnalyser();
+          analyserNode.fftSize = 512;
+          analyserNode.smoothingTimeConstant = 0.45;
+          freqBuf = new Uint8Array(analyserNode.frequencyBinCount);
+          timeBuf = new Uint8Array(analyserNode.fftSize);
+          audioEl = new Audio();
+          audioEl.crossOrigin = 'anonymous';
+          audioCtx.createMediaElementSource(audioEl).connect(analyserNode);
+          analyserNode.connect(audioCtx.destination);
+          audioEl.addEventListener('ended', () => { isVoicePlaying = false; });
+          audioEl.addEventListener('pause', () => { isVoicePlaying = false; });
+          audioEl.addEventListener('error', () => { isVoicePlaying = false; });
+        }
+        if (audioCtx.state === 'suspended') audioCtx.resume().catch(() => {});
+        audioEl.pause();
+        audioEl.src = relUrl;
+        isVoicePlaying = true;
+        audioEl.play().catch(() => { isVoicePlaying = false; });
+      } catch (_) { isVoicePlaying = false; }
+    }
+
+    function sampleLipSync(dt) {
+      if (!isVoicePlaying || !analyserNode || !timeBuf || !freqBuf) {
+        const d = Math.min(1, dt * 18.0);
+        lipA *= (1 - d); lipI *= (1 - d); lipU *= (1 - d); lipO *= (1 - d);
+        return;
+      }
+      analyserNode.getByteTimeDomainData(timeBuf);
+      analyserNode.getByteFrequencyData(freqBuf);
+      let s = 0;
+      for (let i = 0; i < timeBuf.length; i++) { const v = (timeBuf[i] - 128) / 128.0; s += v * v; }
+      const amp = Math.min(1.0, Math.max(0, (Math.sqrt(s / timeBuf.length) - 0.015) * 4.6));
+      let lowE = 1, midE = 1, highE = 1;
+      for (let b = 2; b <= 7; b++) lowE += freqBuf[b];
+      for (let b = 8; b <= 24; b++) midE += freqBuf[b];
+      for (let b = 25; b <= 48; b++) highE += freqBuf[b];
+      lowE /= 6; midE /= 17; highE /= 24;
+      const tot = lowE + midE + highE + 1e-3, r = Math.min(1, dt * 26.0);
+      lipA += (amp * Math.min(0.95, 0.35 + (midE / tot) * 1.15) - lipA) * r;
+      lipO += (amp * Math.min(0.55, (lowE / tot) * 0.85) - lipO) * r;
+      lipI += (amp * Math.min(0.48, (highE / tot) * 0.95) - lipI) * r;
+      lipU += (amp * Math.min(0.32, (lowE / tot) * 0.45) - lipU) * r;
+    }
+
     const MMD_TO_VRM_BONES = [
       ['spine','上半身'],['neck','首'],['head','頭'],
       ['leftShoulder','左肩'],['leftUpperArm','左腕'],['leftLowerArm','左ひじ'],['leftHand','左手首'],
@@ -512,19 +569,24 @@
         em.setValue('happy', currentMood === 'happy' ? 0.9 : 0);
         em.setValue('blinkLeft', currentMood === 'wink' ? 0.95 : (currentMood === 'happy' ? 0 : bw));
         em.setValue('blinkRight', currentMood === 'happy' ? 0 : bw);
+        em.setValue('aa', lipA); em.setValue('ih', lipI); em.setValue('ou', lipO);
         return;
       }
       const inf = target.mesh.morphTargetInfluences;
       if (!inf || !target.targetMorphs) return;
       target.targetMorphs.fill(0);
       const setM = (n, v) => { const i = target.morphDict[n]; if (i !== undefined) target.targetMorphs[i] = v; };
-      if (currentMood === 'happy') { setM('笑い', 0.88); setM('にこり', 0.5); bw = 0; }
+      if (currentMood === 'happy') { setM('笑い', isVoicePlaying ? 0.55 : 0.88); setM('にこり', isVoicePlaying ? 0.28 : 0.5); bw = 0; }
       else if (currentMood === 'wink') { setM('ウィンク', 0.92); bw = 0; }
       else if (currentMood === 'focused') { setM('真面目', 0.45); }
-      const rate = Math.min(1, lastStepDt * 9.5), bi = target.morphDict['まばたき'];
+      if (lipA > 0.008 || lipO > 0.008 || lipI > 0.008) {
+        setM('あ', lipA); setM('お', lipO); setM('い', lipI); setM('う', lipU);
+      }
+      const rate = Math.min(1, lastStepDt * 9.5), lipRate = Math.min(1, lastStepDt * 28.0), bi = target.morphDict['まばたき'];
+      const lipSet = new Set([target.morphDict['あ'], target.morphDict['い'], target.morphDict['う'], target.morphDict['お']]);
       for (let i = 0; i < inf.length; i++) {
         if (i === bi) continue;
-        target.smoothMorphs[i] += (target.targetMorphs[i] - target.smoothMorphs[i]) * rate;
+        target.smoothMorphs[i] += (target.targetMorphs[i] - target.smoothMorphs[i]) * (lipSet.has(i) ? lipRate : rate);
         inf[i] = target.smoothMorphs[i];
       }
       if (bi !== undefined) inf[bi] = bw;
@@ -602,6 +664,7 @@
           showVisiblePair(outfitBodies.get(bKey), headRigs.get(activeSlug));
         }
         showBubble(`👗 ${spec.title}`, 'completed', 2200);
+        playVoiceClip('./wardrobe/voices/outfit.wav', { minGapMs: 2000 });
       },
       updateBubbleText: (label, style = 'working') => showBubble(label, style, 0),
       setAgentState: (state, label) => {
@@ -612,6 +675,13 @@
         currentMood = mood;
         playActorClip(act, clip, { loop: state !== 'completed', fade: 0.38, fallback: 'Idle' });
         showBubble(txt, state, state === 'completed' ? 3500 : 0);
+        if (state === 'approval') playVoiceClip('./wardrobe/voices/approval.wav', { minGapMs: 4000 });
+        else if (state === 'completed') playVoiceClip('./wardrobe/voices/completed.wav', { minGapMs: 12000 });
+      },
+      setVoiceEnabled: (enabled) => {
+        voiceEnabled = !!enabled;
+        if (!voiceEnabled && audioEl) { audioEl.pause(); isVoicePlaying = false; }
+        showBubble(voiceEnabled ? '🔊 语音播报已开启' : '🔇 桌宠已静音', 'completed', 1800);
       },
       triggerPose: (poseKey, txt = '') => {
         const act = activeRenderActor; if (!act) return;
@@ -635,11 +705,16 @@
     window.addEventListener('mouseup', (e) => {
       if (!pDown) return; pDown = false;
       if (moved <= 4 && e.button === 0) {
-        if (e.shiftKey) window.petAPI.cycleOutfit();
+        if (e.altKey) bridge({ type: 'toggleMute' });
+        else if (e.shiftKey) window.petAPI.cycleOutfit();
         else if (e.detail >= 2 && discoveredOrder.length > 1) {
           const nxt = discoveredOrder[(discoveredOrder.indexOf(activeSlug) + 1) % discoveredOrder.length];
           showVisiblePair(actors.get(nxt), null); activeSlug = nxt; bridge({ type: 'activeChanged', slug: nxt });
-        } else window.petAPI.triggerPose('wave', '✨ Hi!');
+          playVoiceClip('./wardrobe/voices/greet.wav', { force: true });
+        } else {
+          window.petAPI.triggerPose('wave', '✨ Hi!');
+          playVoiceClip(Math.random() < 0.5 ? './wardrobe/voices/poke1.wav' : './wardrobe/voices/poke2.wav', { minGapMs: 800 });
+        }
       }
     });
     window.addEventListener('wheel', (e) => {
@@ -656,6 +731,7 @@
       requestAnimationFrame(animate);
       const dt = Math.min(0.033, Math.max(0.001, clock.getDelta()));
       lastStepDt = dt; totalTime += dt;
+      sampleLipSync(dt);
       if (moodTimer > 0 && (moodTimer -= dt) <= 0) currentMood = 'neutral';
       smoothGX += (gazeX - smoothGX) * Math.min(1, dt * 8.0);
       smoothGY += (gazeY - smoothGY) * Math.min(1, dt * 8.0);
