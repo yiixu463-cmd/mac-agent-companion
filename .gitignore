@@ -1,0 +1,12 @@
+# macOS build artifacts
+*.app/
+build/
+.DS_Store
+__pycache__/
+*.pyc
+
+# Keep user-imported PMX / VRM character & outfit models out of git (avoid LFS bloat & game asset copyright)
+companion-3d/wardrobe/*
+!companion-3d/wardrobe/WARDROBE_GUIDE.md
+!companion-3d/wardrobe/wardrobe.example.json
+!companion-3d/wardrobe/boot_fx.example.json
