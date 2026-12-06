@@ -180,19 +180,46 @@ final class LocalAssetServer {
         case "jpg", "jpeg": mime = "image/jpeg"
         case "wav": mime = "audio/wav"
         case "mp3": mime = "audio/mpeg"
+        case "mp4", "m4v": mime = "video/mp4"
+        case "webm": mime = "video/webm"
+        case "mov": mime = "video/quicktime"
         default: mime = "application/octet-stream"
         }
 
+        var rangeStart = 0
+        var rangeEnd = max(0, data.count - 1)
+        var isPartial = false
+        for line in req.components(separatedBy: "\r\n") {
+            let low = line.lowercased()
+            if low.hasPrefix("range: bytes=") {
+                let spec = line.dropFirst("range: bytes=".count).trimmingCharacters(in: .whitespaces)
+                let pair = spec.split(separator: "-", omittingEmptySubsequences: false)
+                if pair.count >= 2, let s = Int(pair[0]), s >= 0, s < data.count {
+                    rangeStart = s
+                    if let e = Int(pair[1]), e >= s, e < data.count { rangeEnd = e } else { rangeEnd = data.count - 1 }
+                    isPartial = true
+                }
+                break
+            }
+        }
+        let sliceLen = data.isEmpty ? 0 : (rangeEnd - rangeStart + 1)
         let cacheHeader = sub.hasPrefix("api/") ? "no-cache" : "max-age=3600"
-        let header = "HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nContent-Length: \(data.count)\r\nCache-Control: \(cacheHeader)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        let header: String
+        if isPartial {
+            header = "HTTP/1.1 206 Partial Content\r\nContent-Type: \(mime)\r\nAccept-Ranges: bytes\r\nContent-Range: bytes \(rangeStart)-\(rangeEnd)/\(data.count)\r\nContent-Length: \(sliceLen)\r\nCache-Control: no-cache\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        } else {
+            header = "HTTP/1.1 200 OK\r\nContent-Type: \(mime)\r\nAccept-Ranges: bytes\r\nContent-Length: \(data.count)\r\nCache-Control: \(cacheHeader)\r\nAccess-Control-Allow-Origin: *\r\nConnection: close\r\n\r\n"
+        }
         header.withCString { _ = send(fd, $0, strlen($0), 0) }
-        data.withUnsafeBytes { rawBuf in
-            guard let base = rawBuf.baseAddress else { return }
-            var sent = 0
-            while sent < data.count {
-                let w = send(fd, base.advanced(by: sent), data.count - sent, 0)
-                if w <= 0 { break }
-                sent += w
+        if sliceLen > 0 {
+            data.withUnsafeBytes { rawBuf in
+                guard let base = rawBuf.baseAddress else { return }
+                var sent = 0
+                while sent < sliceLen {
+                    let w = send(fd, base.advanced(by: rangeStart + sent), sliceLen - sent, 0)
+                    if w <= 0 { break }
+                    sent += w
+                }
             }
         }
         shutdown(fd, SHUT_WR)
@@ -256,8 +283,25 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
     private var linkAgentStatus: Bool = true
     private var semiTransparent: Bool = false
     private var voiceEnabled: Bool = (UserDefaults.standard.object(forKey: "companionVoiceEnabled") as? Bool) ?? true
+    private var playBootFx: Bool = (UserDefaults.standard.object(forKey: "companionPlayBootFx") as? Bool) ?? true
+    private var bootFxMode: String = UserDefaults.standard.string(forKey: "companionBootFxMode") ?? "catgirl_boot"
+    private var customBootVideoRel: String = UserDefaults.standard.string(forKey: "companionCustomBootVideoRel") ?? ""
+    private var bootFxTheme: String = UserDefaults.standard.string(forKey: "companionBootFxTheme") ?? "electro_violet"
+    private var skinOverlayEnabled: Bool = (UserDefaults.standard.object(forKey: "companionSkinOverlayEnabled") as? Bool) ?? true
+    private var skinPortraitOpacity: Double = (UserDefaults.standard.object(forKey: "companionSkinPortraitOpacity") as? Double) ?? 0.26
+    private var skinPanel: NSPanel?
+    private var skinWebView: WKWebView?
+    private var skinTrackTimer: Timer?
+    private var lastTrackedAgyFrame: NSRect = .zero
+    private var lastTrackedAgyWinNum: Int = -1
+    private var bootFxPanel: NSPanel?
+    private var bootFxWebView: WKWebView?
+    private var bootFxWatchdog: DispatchWorkItem?
+    private var lastBootFxAt: TimeInterval = 0
+    private var activeModelInfo: DiscoveredModel?
 
-    private var activeSlug: String = ""
+    private var activeSlug: String = UserDefaults.standard.string(forKey: "companionActiveSlug") ?? "catgirl"
+    private var loadedPetPage: String = ""
     private var lastSentMouse: NSPoint = .zero
     private var dragStartScreen: NSPoint = .zero
     private var dragStartWinOrigin: NSPoint = .zero
@@ -299,8 +343,306 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         _ = server.start()
 
         setupPanelAndWebView()
+        setupSkinOverlayIfNeeded()
         setupStatusBar()
         startLoops()
+
+        NSWorkspace.shared.notificationCenter.addObserver(
+            self,
+            selector: #selector(handleSystemDidWake(_:)),
+            name: NSWorkspace.didWakeNotification,
+            object: nil
+        )
+
+        if playBootFx {
+            panel.alphaValue = 0.0
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) { [weak self] in
+                self?.triggerBootFx(force: true)
+            }
+        }
+    }
+
+    @objc private func handleSystemDidWake(_ note: Notification) {
+        guard playBootFx else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) { [weak self] in
+            self?.triggerBootFx(force: false)
+        }
+    }
+
+    @objc private func replayBootFxNow() {
+        triggerBootFx(force: true)
+    }
+
+    @objc private func importCustomBootVideo() {
+        NSApp.activate(ignoringOtherApps: true)
+        let p = NSOpenPanel()
+        p.title = "导入自定义全屏唤醒视频 (.mp4 / .mov / .webm)"
+        p.canChooseFiles = true
+        p.canChooseDirectories = false
+        p.allowsMultipleSelection = false
+        guard p.runModal() == .OK, let picked = p.url else { return }
+        let ext = picked.pathExtension.lowercased()
+        guard ["mp4", "m4v", "mov", "webm"].contains(ext) else { return }
+        let dir = wardrobeRootURL.appendingPathComponent("boot_videos", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        let dstName = "boot_video.\(ext)"
+        let dst = dir.appendingPathComponent(dstName)
+        try? FileManager.default.removeItem(at: dst)
+        try? FileManager.default.copyItem(at: picked, to: dst)
+        customBootVideoRel = "./wardrobe/boot_videos/\(dstName)"
+        bootFxMode = "video"
+        UserDefaults.standard.set(customBootVideoRel, forKey: "companionCustomBootVideoRel")
+        UserDefaults.standard.set(bootFxMode, forKey: "companionBootFxMode")
+        statusItem.menu = buildMenu()
+        triggerBootFx(force: true)
+    }
+
+    @objc private func useCatgirlBootMode() {
+        bootFxMode = "catgirl_boot"
+        UserDefaults.standard.set(bootFxMode, forKey: "companionBootFxMode")
+        statusItem.menu = buildMenu()
+        triggerBootFx(force: true)
+    }
+
+    @objc private func useProceduralBootMode() {
+        bootFxMode = "procedural"
+        UserDefaults.standard.set(bootFxMode, forKey: "companionBootFxMode")
+        statusItem.menu = buildMenu()
+        triggerBootFx(force: true)
+    }
+
+    // MARK: - Antigravity Window-Tracking Translucent Starlight Skin Overlay
+
+    private func setupSkinOverlayIfNeeded() {
+        guard skinOverlayEnabled else {
+            teardownSkinOverlay()
+            return
+        }
+        if skinPanel == nil {
+            let sp = NSPanel(
+                contentRect: NSRect(x: 100, y: 100, width: 1200, height: 800),
+                styleMask: [.borderless, .nonactivatingPanel],
+                backing: .buffered,
+                defer: false
+            )
+            sp.isOpaque = false
+            sp.backgroundColor = .clear
+            sp.hasShadow = false
+            sp.ignoresMouseEvents = true
+            sp.hidesOnDeactivate = false
+            sp.isFloatingPanel = true
+            sp.level = NSWindow.Level(rawValue: 18)
+            sp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+            sp.isReleasedWhenClosed = false
+
+            let cfg = WKWebViewConfiguration()
+            let wv = WKWebView(frame: sp.contentRect(forFrameRect: sp.frame), configuration: cfg)
+            wv.autoresizingMask = [.width, .height]
+            wv.setValue(false, forKey: "drawsBackground")
+            sp.contentView = wv
+            skinPanel = sp
+            skinWebView = wv
+
+            let urlStr = String(format: "http://127.0.0.1:%d/catgirl/skin_overlay.html?portrait=%.2f", server.port, skinPortraitOpacity)
+            if let url = URL(string: urlStr) { wv.load(URLRequest(url: url)) }
+        }
+        if skinTrackTimer == nil {
+            let t = Timer.scheduledTimer(withTimeInterval: 0.06, repeats: true) { [weak self] _ in
+                self?.syncSkinOverlayToAntigravity()
+            }
+            RunLoop.main.add(t, forMode: .common)
+            skinTrackTimer = t
+        }
+        syncSkinOverlayToAntigravity()
+    }
+
+    private func teardownSkinOverlay() {
+        skinTrackTimer?.invalidate()
+        skinTrackTimer = nil
+        skinPanel?.orderOut(nil)
+        skinWebView?.loadHTMLString("", baseURL: nil)
+        skinWebView = nil
+        skinPanel = nil
+        lastTrackedAgyFrame = .zero
+        lastTrackedAgyWinNum = -1
+    }
+
+    private func syncSkinOverlayToAntigravity() {
+        guard skinOverlayEnabled, let sp = skinPanel else { return }
+        guard let list = CGWindowListCopyWindowInfo([.optionOnScreenOnly, .excludeDesktopElements], kCGNullWindowID) as? [[String: Any]] else {
+            sp.orderOut(nil)
+            return
+        }
+        let primaryH = NSScreen.screens.first?.frame.height ?? 1117.0
+        var bestBounds: CGRect? = nil
+        var bestWinNum: Int = -1
+        var bestArea: CGFloat = 0
+
+        for w in list {
+            let owner = (w[kCGWindowOwnerName as String] as? String) ?? ""
+            let layer = (w[kCGWindowLayer as String] as? Int) ?? -1
+            guard layer == 0, owner == "Antigravity" else { continue }
+            guard let bDict = w[kCGWindowBounds as String] as? [String: Any],
+                  let x = (bDict["X"] as? NSNumber)?.doubleValue,
+                  let y = (bDict["Y"] as? NSNumber)?.doubleValue,
+                  let bw = (bDict["Width"] as? NSNumber)?.doubleValue,
+                  let bh = (bDict["Height"] as? NSNumber)?.doubleValue,
+                  bw >= 480, bh >= 320 else { continue }
+            let area = CGFloat(bw * bh)
+            if area > bestArea {
+                bestArea = area
+                bestBounds = CGRect(x: x, y: y, width: bw, height: bh)
+                bestWinNum = (w[kCGWindowNumber as String] as? Int) ?? -1
+            }
+        }
+        let frontName = NSWorkspace.shared.frontmostApplication?.localizedName ?? ""
+        guard let qb = bestBounds, bestWinNum > 0, (frontName == "Antigravity" || frontName == "Finder") else {
+            if sp.isVisible { sp.orderOut(nil) }
+            lastTrackedAgyWinNum = -1
+            return
+        }
+        let cocoaFrame = NSRect(
+            x: round(qb.origin.x),
+            y: round(primaryH - qb.origin.y - qb.size.height),
+            width: round(qb.size.width),
+            height: round(qb.size.height)
+        )
+        if abs(cocoaFrame.origin.x - lastTrackedAgyFrame.origin.x) >= 1 ||
+           abs(cocoaFrame.origin.y - lastTrackedAgyFrame.origin.y) >= 1 ||
+           abs(cocoaFrame.size.width - lastTrackedAgyFrame.size.width) >= 1 ||
+           abs(cocoaFrame.size.height - lastTrackedAgyFrame.size.height) >= 1 {
+            lastTrackedAgyFrame = cocoaFrame
+            sp.setFrame(cocoaFrame, display: true, animate: false)
+        }
+        if !sp.isVisible || lastTrackedAgyWinNum != bestWinNum {
+            lastTrackedAgyWinNum = bestWinNum
+            sp.orderFrontRegardless()
+            panel.orderFrontRegardless()
+        }
+    }
+
+    @objc private func toggleSkinOverlay() {
+        skinOverlayEnabled.toggle()
+        UserDefaults.standard.set(skinOverlayEnabled, forKey: "companionSkinOverlayEnabled")
+        setupSkinOverlayIfNeeded()
+        statusItem.menu = buildMenu()
+    }
+
+    @objc private func selectSkinPortraitOpacity(_ sender: NSMenuItem) {
+        guard let val = sender.representedObject as? Double else { return }
+        skinPortraitOpacity = val
+        UserDefaults.standard.set(val, forKey: "companionSkinPortraitOpacity")
+        if !skinOverlayEnabled {
+            skinOverlayEnabled = true
+            UserDefaults.standard.set(true, forKey: "companionSkinOverlayEnabled")
+            setupSkinOverlayIfNeeded()
+        } else {
+            skinWebView?.evaluateJavaScript(String(format: "window.skinAPI && window.skinAPI.setPortraitOpacity(%.2f);", val), completionHandler: nil)
+        }
+        statusItem.menu = buildMenu()
+    }
+
+    @objc private func toggleBootFxPref() {
+        playBootFx.toggle()
+        UserDefaults.standard.set(playBootFx, forKey: "companionPlayBootFx")
+        statusItem.menu = buildMenu()
+    }
+
+    @objc private func selectBootFxTheme(_ sender: NSMenuItem) {
+        guard let theme = sender.representedObject as? String else { return }
+        bootFxTheme = theme
+        UserDefaults.standard.set(theme, forKey: "companionBootFxTheme")
+        statusItem.menu = buildMenu()
+        triggerBootFx(force: true)
+    }
+
+    private func triggerBootFx(force: Bool) {
+        let now = Date().timeIntervalSince1970
+        if !force && (now - lastBootFxAt) < 10.0 { return }
+        lastBootFxAt = now
+        cleanupBootFx(restorePet: false)
+
+        let mouse = NSEvent.mouseLocation
+        let sc = NSScreen.screens.first(where: { NSMouseInRect(mouse, $0.frame, false) }) ?? NSScreen.main ?? NSScreen.screens.first
+        let sf = sc?.frame ?? NSRect(x: 0, y: 0, width: 1728, height: 1117)
+        let pf = panel.frame
+        let dx = max(0.05, min(0.95, (pf.midX - sf.minX) / max(1, sf.width)))
+        let dy = max(0.05, min(0.95, 1.0 - (pf.midY - sf.minY) / max(1, sf.height)))
+        panel.alphaValue = 0.0
+
+        let sp = NSPanel(contentRect: sf, styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
+        sp.isOpaque = false
+        sp.backgroundColor = .clear
+        sp.hasShadow = false
+        sp.ignoresMouseEvents = true
+        sp.hidesOnDeactivate = false
+        sp.isFloatingPanel = true
+        sp.level = NSWindow.Level(rawValue: 27)
+        sp.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary, .transient, .ignoresCycle]
+        sp.alphaValue = 0.0
+        sp.isReleasedWhenClosed = false
+
+        let cfg = WKWebViewConfiguration()
+        cfg.mediaTypesRequiringUserActionForPlayback = []
+        cfg.userContentController.add(self, name: "bootFxBridge")
+        let swv = WKWebView(frame: NSRect(origin: .zero, size: sf.size), configuration: cfg)
+        swv.autoresizingMask = [.width, .height]
+        swv.setValue(false, forKey: "drawsBackground")
+        sp.contentView = swv
+        sp.orderFrontRegardless()
+        bootFxPanel = sp
+        bootFxWebView = swv
+
+        let mutedFlag = voiceEnabled ? "0" : "1"
+        let ts = Int(now * 1000)
+        if bootFxMode == "catgirl_boot" {
+            var comps = URLComponents(string: "http://127.0.0.1:\(server.port)/catgirl/boot.html")!
+            comps.queryItems = [
+                URLQueryItem(name: "muted", value: mutedFlag),
+                URLQueryItem(name: "dx", value: String(format: "%.3f", dx)),
+                URLQueryItem(name: "dy", value: String(format: "%.3f", dy)),
+                URLQueryItem(name: "welcome", value: "欢迎回到 Antigravity"),
+                URLQueryItem(name: "ts", value: "\(ts)")
+            ]
+            if let url = comps.url { swv.load(URLRequest(url: url)) }
+        } else if bootFxMode == "video", !customBootVideoRel.isEmpty {
+            var comps = URLComponents(string: "http://127.0.0.1:\(server.port)/video_boot.html")!
+            comps.queryItems = [
+                URLQueryItem(name: "muted", value: mutedFlag),
+                URLQueryItem(name: "video", value: customBootVideoRel),
+                URLQueryItem(name: "videoAudio", value: "1"),
+                URLQueryItem(name: "dx", value: String(format: "%.3f", dx)),
+                URLQueryItem(name: "dy", value: String(format: "%.3f", dy)),
+                URLQueryItem(name: "ts", value: "\(ts)")
+            ]
+            if let url = comps.url { swv.load(URLRequest(url: url)) }
+        } else {
+            let picked = activeModelInfo ?? server.scanModels().first
+            let modelEnc = (picked?.url ?? "").addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed) ?? ""
+            let extStr = picked?.ext ?? ""
+            let urlStr = String(format: "http://127.0.0.1:%d/boot_fx.html?muted=%@&theme=%@&model=%@&ext=%@&dx=%.3f&dy=%.3f&ts=%d", server.port, mutedFlag, bootFxTheme, modelEnc, extStr, dx, dy, ts)
+            if let url = URL(string: urlStr) { swv.load(URLRequest(url: url)) }
+        }
+
+        let wd = DispatchWorkItem { [weak self] in self?.cleanupBootFx(restorePet: true) }
+        bootFxWatchdog = wd
+        DispatchQueue.main.asyncAfter(deadline: .now() + 9.0, execute: wd)
+    }
+
+    private func cleanupBootFx(restorePet: Bool) {
+        bootFxWatchdog?.cancel()
+        bootFxWatchdog = nil
+        if let swv = bootFxWebView {
+            swv.configuration.userContentController.removeScriptMessageHandler(forName: "bootFxBridge")
+            swv.loadHTMLString("", baseURL: nil)
+        }
+        bootFxPanel?.orderOut(nil)
+        bootFxWebView = nil
+        bootFxPanel = nil
+        if restorePet {
+            let targetAlpha: CGFloat = semiTransparent ? 0.82 : 1.0
+            if panel.alphaValue < targetAlpha - 0.05 { panel.alphaValue = targetAlpha }
+        }
     }
 
     private func currentVisibleFrame() -> NSRect {
@@ -339,7 +681,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         panel.contentView = webView
         panel.orderFrontRegardless()
 
-        if let url = URL(string: "http://127.0.0.1:\(server.port)/index.html") {
+        loadActivePetPage()
+    }
+
+    private func loadActivePetPage() {
+        let targetPage = (activeSlug == "catgirl") ? "catgirl/pet.html" : "index.html"
+        loadedPetPage = targetPage
+        if let url = URL(string: "http://127.0.0.1:\(server.port)/\(targetPage)") {
             webView.load(URLRequest(url: url))
         }
     }
@@ -371,7 +719,74 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
         let muteItem = NSMenuItem(title: muteTitle, action: #selector(toggleVoiceMode), keyEquivalent: "m")
         muteItem.target = self
         menu.addItem(muteItem)
+
+        let skinToggleItem = NSMenuItem(title: "🌌 Antigravity 星穹玻璃皮肤叠层（追踪窗口 · 点击穿透）", action: #selector(toggleSkinOverlay), keyEquivalent: "s")
+        skinToggleItem.target = self
+        skinToggleItem.state = skinOverlayEnabled ? .on : .off
+        menu.addItem(skinToggleItem)
+
+        let skinAlphaMenu = NSMenu()
+        for (title, val) in [
+            ("✨ 纯星穹边框 + 落星粒子 (0%)", 0.0),
+            ("🐱 轻透猫姬立绘 + 星穹玻璃 (26% · 默认)", 0.26),
+            ("🌟 梦幻猫姬立绘 + 星穹玻璃 (45%)", 0.45)
+        ] {
+            let item = NSMenuItem(title: title, action: #selector(selectSkinPortraitOpacity(_:)), keyEquivalent: "")
+            item.target = self
+            item.representedObject = val
+            item.state = abs(skinPortraitOpacity - val) < 0.03 ? .on : .off
+            skinAlphaMenu.addItem(item)
+        }
+        let skinAlphaParent = NSMenuItem(title: "🎨 星穹皮肤立绘透明度", action: nil, keyEquivalent: "")
+        skinAlphaParent.submenu = skinAlphaMenu
+        menu.addItem(skinAlphaParent)
+
+        let catgirlBootItem = NSMenuItem(title: "✦ 播放「Gemini · 星语猫姬」全屏唤醒（欢迎回到 Antigravity）", action: #selector(useCatgirlBootMode), keyEquivalent: "g")
+        catgirlBootItem.target = self
+        catgirlBootItem.state = (bootFxMode == "catgirl_boot") ? .on : .off
+        menu.addItem(catgirlBootItem)
+
+        let bootNowItem = NSMenuItem(title: "⚡ 释放全屏唤醒演出", action: #selector(replayBootFxNow), keyEquivalent: "k")
+        bootNowItem.target = self
+        menu.addItem(bootNowItem)
+
+        let importBootVidItem = NSMenuItem(title: "🎬 导入现成全屏大招视频 (.mp4 / .mov / .webm)…", action: #selector(importCustomBootVideo), keyEquivalent: "")
+        importBootVidItem.target = self
+        importBootVidItem.state = (bootFxMode == "video") ? .on : .off
+        menu.addItem(importBootVidItem)
+
+        let procModeItem = NSMenuItem(title: "✨ 切回 3D 程序实时生成拔刀模式", action: #selector(useProceduralBootMode), keyEquivalent: "")
+        procModeItem.target = self
+        procModeItem.state = (bootFxMode != "video") ? .on : .off
+        menu.addItem(procModeItem)
+
+        let themeMenu = NSMenu()
+        for (label, key) in [
+            ("🟣 星夜紫（星穹光效风格）", "electro_violet"),
+            ("🩵 赛博霓虹青（大肥鱼开屏风格）", "cyber_cyan"),
+            ("🔴 绯红斩月（高燃红橙刀光）", "crimson_blade"),
+            ("🟡 鎏金破晓（神辉金光）", "gold_divine")
+        ] {
+            let ti = NSMenuItem(title: label, action: #selector(selectBootFxTheme(_:)), keyEquivalent: "")
+            ti.target = self
+            ti.representedObject = key
+            ti.state = (bootFxTheme == key) ? .on : .off
+            themeMenu.addItem(ti)
+        }
+        let themeParent = NSMenuItem(title: "🎨 切换全屏唤醒配色主题", action: nil, keyEquivalent: "")
+        themeParent.submenu = themeMenu
+        menu.addItem(themeParent)
+
+        let wakeToggle = NSMenuItem(title: "✨ 启动/唤醒 Mac 时自动播放全屏特效", action: #selector(toggleBootFxPref), keyEquivalent: "")
+        wakeToggle.target = self
+        wakeToggle.state = playBootFx ? .on : .off
+        menu.addItem(wakeToggle)
         menu.addItem(.separator())
+
+        let catgirlPetItem = NSMenuItem(title: "✦ Gemini · 星语猫姬（Live2D 动态桌宠 · 内置原创）", action: #selector(selectCatgirlPet), keyEquivalent: "")
+        catgirlPetItem.target = self
+        catgirlPetItem.state = (activeSlug == "catgirl") ? .on : .off
+        menu.addItem(catgirlPetItem)
 
         let models = server.scanModels()
         for m in models {
@@ -441,6 +856,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
               let type = dict["type"] as? String else { return }
 
         switch type {
+        case "bootFxReady":
+            if let sp = bootFxPanel {
+                NSAnimationContext.runAnimationGroup { ctx in
+                    ctx.duration = 0.08
+                    sp.animator().alphaValue = 1.0
+                }
+            }
+        case "bootFxRevealPet":
+            let targetAlpha: CGFloat = semiTransparent ? 0.82 : 1.0
+            NSAnimationContext.runAnimationGroup { ctx in
+                ctx.duration = 0.36
+                self.panel.animator().alphaValue = targetAlpha
+            }
+            panel.orderFrontRegardless()
+        case "bootFxDone", "bootFxError":
+            cleanupBootFx(restorePet: true)
         case "dragStart":
             isOrbitDrag = (dict["orbit"] as? Bool) ?? false
             dragStartScreen = NSEvent.mouseLocation
@@ -640,6 +1071,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
                     lastBubbleLabel = label
                     DispatchQueue.main.async { [weak self] in
                         self?.webView.evaluateJavaScript("window.petAPI && window.petAPI.updateBubbleText('\(safeLabel)', '\(state)');", completionHandler: nil)
+                        self?.skinWebView?.evaluateJavaScript("window.skinAPI && window.skinAPI.setAgentState('\(state)', '\(safeLabel)');", completionHandler: nil)
                     }
                 }
                 return
@@ -649,19 +1081,40 @@ final class AppDelegate: NSObject, NSApplicationDelegate, WKScriptMessageHandler
             lastAnimChangeTime = now
             DispatchQueue.main.async { [weak self] in
                 self?.webView.evaluateJavaScript("window.petAPI && window.petAPI.setAgentState('\(state)', '\(safeLabel)');", completionHandler: nil)
+                self?.skinWebView?.evaluateJavaScript("window.skinAPI && window.skinAPI.setAgentState('\(state)', '\(safeLabel)');", completionHandler: nil)
             }
         } else if label != lastBubbleLabel {
             lastBubbleLabel = label
             DispatchQueue.main.async { [weak self] in
                 self?.webView.evaluateJavaScript("window.petAPI && window.petAPI.updateBubbleText('\(safeLabel)', '\(state)');", completionHandler: nil)
+                self?.skinWebView?.evaluateJavaScript("window.skinAPI && window.skinAPI.setAgentState('\(state)', '\(safeLabel)');", completionHandler: nil)
             }
         }
     }
 
+    @objc private func selectCatgirlPet() {
+        activeSlug = "catgirl"
+        UserDefaults.standard.set("catgirl", forKey: "companionActiveSlug")
+        if loadedPetPage != "catgirl/pet.html" {
+            loadActivePetPage()
+        }
+        statusItem.menu = buildMenu()
+    }
+
     @objc private func selectDiscoveredModel(_ sender: NSMenuItem) {
         guard let m = sender.representedObject as? DiscoveredModel else { return }
+        activeModelInfo = m
+        activeSlug = m.slug
+        UserDefaults.standard.set(m.slug, forKey: "companionActiveSlug")
         let safeTitle = m.title.replacingOccurrences(of: "'", with: "’")
-        webView.evaluateJavaScript("window.petAPI && window.petAPI.loadExternalModel('\(m.slug)', '\(m.url)', '\(m.ext)', '\(safeTitle)');", completionHandler: nil)
+        if loadedPetPage != "index.html" {
+            loadActivePetPage()
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.9) { [weak self] in
+                self?.webView.evaluateJavaScript("window.petAPI && window.petAPI.loadExternalModel('\(m.slug)', '\(m.url)', '\(m.ext)', '\(safeTitle)');", completionHandler: nil)
+            }
+        } else {
+            webView.evaluateJavaScript("window.petAPI && window.petAPI.loadExternalModel('\(m.slug)', '\(m.url)', '\(m.ext)', '\(safeTitle)');", completionHandler: nil)
+        }
     }
 
     @objc private func cycleOutfit() {
