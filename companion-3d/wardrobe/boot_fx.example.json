@@ -1,0 +1,15 @@
+{
+  "enabled": true,
+  "mode": "procedural",
+  "video": "./wardrobe/boot_video.mp4",
+  "useVideoAudio": true,
+  "theme": "electro_violet",
+  "title": "奥义 · 无想的一刀",
+  "subtitle": "此刻，寂灭之时 · 支持视频/3D 双模唤醒",
+  "welcomeText": "欢迎回到 Antigravity",
+  "model": "auto",
+  "audio": "./wardrobe/voices/boot_fx.wav",
+  "wireframeIntro": true,
+  "digitalRain": true,
+  "spaceRift": true
+}
