@@ -1,0 +1,313 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MacAgentCompanion · 自定义唤醒演出</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    pointer-events: none;
+  }
+  #videoWrap {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transform: scale(1.03);
+    transition: opacity 0.16s ease-out;
+    /* Subtle radial mask so edges breathe smoothly over the real MacBook desktop */
+    -webkit-mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, #000 74%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.25) 100%);
+    mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, #000 74%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.25) 100%);
+  }
+  #vid {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    filter: contrast(1.06) saturate(1.12);
+  }
+  #fx {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 5;
+    pointer-events: none;
+  }
+</style>
+</head>
+<body>
+  <div id="videoWrap">
+    <video id="vid" playsinline preload="auto"></video>
+  </div>
+  <canvas id="fx"></canvas>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const muted = params.get('muted') === '1';
+    const videoSrc = params.get('video') || './wardrobe/boot_video.mp4';
+    const audioSrc = params.get('audio') || '';
+    const useVideoAudio = params.get('videoAudio') === '1';
+    const dockXNorm = parseFloat(params.get('dx') || '0.92');
+    const dockYNorm = parseFloat(params.get('dy') || '0.84');
+    const titleText = params.get('title') || '';
+    const subText = params.get('sub') || '';
+    const welcomeText = params.get('welcome') || '欢迎回到 Antigravity';
+
+    const bridge = (msg) => {
+      try {
+        if (window.webkit?.messageHandlers?.slashBridge) {
+          window.webkit.messageHandlers.slashBridge.postMessage(msg);
+        } else if (window.webkit?.messageHandlers?.bootFxBridge) {
+          window.webkit.messageHandlers.bootFxBridge.postMessage(msg);
+        }
+      } catch (_) {}
+    };
+
+    const wrap = document.getElementById('videoWrap');
+    const vid = document.getElementById('vid');
+    const canvas = document.getElementById('fx');
+    const ctx = canvas.getContext('2d');
+
+    let W = window.innerWidth || 1728;
+    let H = window.innerHeight || 1117;
+    const DPR = Math.min(window.devicePixelRatio || 2, 2);
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+    const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+    const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+    const easeInOutQuart = (t) => { const x = clamp(t); return x < 0.5 ? 8*x*x*x*x : 1 - Math.pow(-2*x+2, 4)/2; };
+
+    // 56 glowing Electro Sakura petals swirling out from the video finale directly to the bottom-right 3D pet!
+    const petals = Array.from({ length: 56 }, (_, i) => ({
+      sx: W * (0.15 + Math.random() * 0.70),
+      sy: H * (0.20 + Math.random() * 0.60),
+      bx: (Math.random() - 0.5) * 420,
+      by: (Math.random() - 0.5) * 300,
+      homing: Math.random() < 0.68,
+      size: 6.5 + Math.random() * 11,
+      rot: Math.random() * Math.PI * 2,
+      vrot: (Math.random() - 0.5) * 5.4,
+      phase: Math.random() * Math.PI * 2,
+      col: Math.random() < 0.35 ? '#ffffff' : (Math.random() < 0.72 ? '#f5d0fe' : '#c084fc'),
+    }));
+
+    function drawPetal(x, y, size, rot, col, alpha) {
+      if (alpha <= 0.01) return;
+      ctx.save();
+      ctx.translate(x, y);
+      ctx.rotate(rot);
+      ctx.globalAlpha = alpha;
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.fillStyle = col;
+      ctx.shadowColor = '#a855f7';
+      ctx.shadowBlur = 10;
+      ctx.beginPath();
+      ctx.moveTo(0, -size * 0.85);
+      ctx.bezierCurveTo(size * 0.75, -size * 0.45, size * 0.72, size * 0.55, 0, size * 0.95);
+      ctx.bezierCurveTo(-size * 0.72, size * 0.55, -size * 0.75, -size * 0.45, 0, -size * 0.85);
+      ctx.fill();
+      ctx.restore();
+    }
+
+    let started = false;
+    let startMs = 0;
+    let vidDur = 2.10;
+    let revealed = false;
+    let finished = false;
+    let audioEl = null;
+
+    function tick(now) {
+      const t = (now - startMs) / 1000;
+      const tailStart = Math.max(0.8, vidDur - 0.38);
+      const totalDur = vidDur + 2.55;
+
+      // Smooth fade-in (0.0 -> 0.14s) and crisp violet-petal dissolve out at video end!
+      const vIn = smoothstep(0.0, 0.14, t);
+      const vOut = 1.0 - smoothstep(tailStart, vidDur + 0.12, t);
+      wrap.style.opacity = (vIn * vOut).toFixed(3);
+      const sc = 1.03 + 0.04 * smoothstep(tailStart, vidDur + 0.12, t);
+      wrap.style.transform = `scale(${sc.toFixed(4)})`;
+
+      ctx.clearRect(0, 0, W, H);
+
+      // Luminous flash & swirling Electro Sakura petals carrying energy to bottom-right companion!
+      if (t >= tailStart - 0.15) {
+        const pt = t - (tailStart - 0.15);
+        const dockX = W * dockXNorm;
+        const dockY = H * dockYNorm;
+
+        // Subtle violet bloom dissolve flash right as video hands off to real Mac desktop
+        if (pt < 0.48) {
+          const fa = Math.sin((pt / 0.48) * Math.PI) * 0.42;
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          const fg = ctx.createRadialGradient(W * 0.5, H * 0.5, 20, W * 0.5, H * 0.5, W * 0.65);
+          fg.addColorStop(0, `rgba(245, 208, 254, ${fa})`);
+          fg.addColorStop(0.5, `rgba(147, 51, 234, ${fa * 0.55})`);
+          fg.addColorStop(1, 'rgba(88, 28, 135, 0)');
+          ctx.fillStyle = fg;
+          ctx.fillRect(0, 0, W, H);
+          ctx.restore();
+        }
+
+        const pDur = totalDur - (tailStart - 0.15);
+        const u = clamp(pt / Math.max(0.5, pDur));
+        for (const p of petals) {
+          let x = p.sx + p.bx * easeOutCubic(u * 1.1);
+          let y = p.sy + p.by * easeOutCubic(u * 1.1) + Math.sin(pt * 4.5 + p.phase) * 24;
+          if (p.homing) {
+            const h = easeInOutQuart(clamp((u - 0.22) / 0.78));
+            x = lerp(x, dockX + Math.cos(p.phase + pt * 5) * 28, h);
+            y = lerp(y, dockY + Math.sin(p.phase + pt * 5) * 36, h);
+          }
+          const a = smoothstep(0.0, 0.10, u) * (1.0 - smoothstep(0.68, 1.0, u));
+          drawPetal(x, y, p.size * (1 - u * 0.28), p.rot + p.vrot * pt, p.col, a * 0.94);
+        }
+
+        // Center-screen cinematic glowing welcome banner ("欢迎回到 Antigravity") right after slash!
+        if (welcomeText && t >= vidDur - 0.20 && t <= totalDur - 0.08) {
+          const wt = t - (vidDur - 0.20);
+          const wDur = (totalDur - 0.08) - (vidDur - 0.20);
+          const wa = smoothstep(0.0, 0.26, wt) * (1.0 - smoothstep(wDur - 0.45, wDur, wt));
+          if (wa > 0.01) {
+            const scW = 0.94 + 0.06 * easeOutCubic(clamp(wt / 0.35));
+            ctx.save();
+            ctx.translate(W * 0.5, H * 0.48);
+            ctx.scale(scW, scW);
+            ctx.globalAlpha = wa;
+
+            const barW = 780, barH = 132;
+            const bg = ctx.createLinearGradient(-barW / 2, 0, barW / 2, 0);
+            bg.addColorStop(0, 'rgba(12, 5, 32, 0)');
+            bg.addColorStop(0.22, 'rgba(12, 5, 32, 0.78)');
+            bg.addColorStop(0.78, 'rgba(12, 5, 32, 0.78)');
+            bg.addColorStop(1, 'rgba(12, 5, 32, 0)');
+            ctx.fillStyle = bg;
+            ctx.fillRect(-barW / 2, -barH / 2, barW, barH);
+
+            const lg = ctx.createLinearGradient(-320, 0, 320, 0);
+            lg.addColorStop(0, 'rgba(168,85,247,0)');
+            lg.addColorStop(0.5, 'rgba(245,208,254,0.95)');
+            lg.addColorStop(1, 'rgba(168,85,247,0)');
+            ctx.fillStyle = lg;
+            ctx.fillRect(-320, -barH / 2, 640, 2);
+            ctx.fillRect(-320, barH / 2 - 2, 640, 2);
+
+            ctx.textAlign = 'center';
+            ctx.textBaseline = 'middle';
+            ctx.font = '700 50px "PingFang SC", "Songti SC", -apple-system, sans-serif';
+            ctx.fillStyle = '#ffffff';
+            ctx.shadowColor = '#a855f7';
+            ctx.shadowBlur = 26;
+            ctx.fillText(welcomeText, 0, -10);
+
+            ctx.font = '500 17px -apple-system, "PingFang SC", sans-serif';
+            ctx.fillStyle = '#e9d5ff';
+            ctx.shadowBlur = 10;
+            ctx.fillText('WELCOME BACK  ·  Mac 刘海守卫与 3D 桌宠已就位', 0, 32);
+            ctx.restore();
+          }
+        }
+
+        // Landing violet halo ring around the bottom-right 3D companion
+        if (u >= 0.42) {
+          const lu = (u - 0.42) / 0.58;
+          const la = Math.sin(lu * Math.PI);
+          ctx.save();
+          ctx.globalCompositeOperation = 'lighter';
+          ctx.strokeStyle = `rgba(233, 213, 255, ${0.80 * (1 - lu)})`;
+          ctx.lineWidth = 2.8 * (1 - lu);
+          ctx.beginPath();
+          ctx.arc(dockX, dockY, 20 + easeOutCubic(lu) * 115, 0, Math.PI * 2);
+          ctx.stroke();
+          const lg = ctx.createRadialGradient(dockX, dockY, 0, dockX, dockY, 125 * easeOutCubic(lu));
+          lg.addColorStop(0, `rgba(245, 208, 254, ${0.48 * la})`);
+          lg.addColorStop(1, 'rgba(124, 58, 237, 0)');
+          ctx.fillStyle = lg;
+          ctx.beginPath();
+          ctx.arc(dockX, dockY, 125 * easeOutCubic(lu), 0, Math.PI * 2);
+          ctx.fill();
+          ctx.restore();
+        }
+      }
+
+      if (titleText && t >= 0.15 && t <= vidDur + 0.15) {
+        const ca = smoothstep(0.15, 0.40, t) * (1 - smoothstep(vidDur - 0.35, vidDur + 0.15, t));
+        ctx.save();
+        ctx.globalAlpha = ca;
+        const bx = 76, by = H - 126;
+        const pg = ctx.createLinearGradient(bx - 16, by, bx + 440, by);
+        pg.addColorStop(0, 'rgba(10, 4, 28, 0.72)');
+        pg.addColorStop(1, 'rgba(10, 4, 28, 0)');
+        ctx.fillStyle = pg;
+        ctx.fillRect(bx - 16, by - 64, 460, 96);
+        ctx.fillStyle = '#e879f9';
+        ctx.fillRect(bx, by - 50, 5, 68);
+        ctx.font = '700 40px "Songti SC", "STSong", "PingFang SC", serif';
+        ctx.fillStyle = '#ffffff';
+        ctx.shadowColor = '#9333ea';
+        ctx.shadowBlur = 18;
+        ctx.fillText(titleText, bx + 20, by - 12);
+        if (subText) {
+          ctx.font = '500 18px "PingFang SC", sans-serif';
+          ctx.fillStyle = '#f3e8ff';
+          ctx.fillText(subText, bx + 22, by + 16);
+        }
+        ctx.restore();
+      }
+
+      if (t >= vidDur - 0.10 && !revealed) {
+        revealed = true;
+        bridge({ type: 'slashRevealPet' });
+        bridge({ type: 'bootFxRevealPet' });
+      }
+      if (t >= totalDur) {
+        if (!finished) {
+          finished = true;
+          ctx.clearRect(0, 0, W, H);
+          bridge({ type: 'slashDone' });
+          bridge({ type: 'bootFxDone' });
+        }
+        return;
+      }
+      requestAnimationFrame(tick);
+    }
+
+    function startPlayback() {
+      if (started) return;
+      started = true;
+      if (Number.isFinite(vid.duration) && vid.duration > 0.4) {
+        vidDur = Math.min(vid.duration, 10.0);
+      }
+      if (!muted && audioSrc) {
+        audioEl = new Audio(audioSrc);
+        audioEl.volume = 0.96;
+      }
+      bridge({ type: 'slashReady' });
+      bridge({ type: 'bootFxReady' });
+      startMs = performance.now();
+      vid.play().catch(() => {});
+      if (audioEl) audioEl.play().catch(() => {});
+      requestAnimationFrame(tick);
+    }
+
+    vid.muted = muted || !useVideoAudio;
+    vid.src = videoSrc;
+    vid.addEventListener('canplay', startPlayback, { once: true });
+    vid.addEventListener('error', () => {
+      bridge({ type: 'slashError', message: 'Video failed to load: ' + videoSrc });
+      bridge({ type: 'bootFxError', message: 'Video failed to load: ' + videoSrc });
+    });
+    setTimeout(() => { if (!started) startPlayback(); }, 1800);
+  </script>
+</body>
+</html>

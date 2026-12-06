@@ -635,7 +635,7 @@
     window.petAPI = {
       loadExternalModel: async (slug, url, ext, title) => {
         if (!actors.has(slug)) {
-          showBubble(`👗 Loading ${title}…`, 'working', 0);
+          showBubble(`👗 正在加载 ${title}…`, 'working', 0);
           const act = ext === 'vrm' ? await buildVRMActor(slug, url) : await buildPMXActor(slug, url);
           actors.set(slug, act); rootGroup.add(act.mesh);
           if (!discoveredOrder.includes(slug)) discoveredOrder.push(slug);
@@ -648,7 +648,7 @@
       cycleOutfit: async () => {
         const wc = wardrobeChars.get(activeSlug);
         if (!wc || !wc.outfits || wc.outfits.length <= 1) {
-          showBubble('💡 Configure wardrobe/wardrobe.json for multi-3D outfit grafting', 'completed', 2400);
+          showBubble('💡 配置 wardrobe/wardrobe.json 可开启多套真 3D 骨骼换装', 'completed', 2400);
           return;
         }
         wc.outfitIdx = ((wc.outfitIdx || 0) + 1) % wc.outfits.length;
@@ -669,7 +669,7 @@
       updateBubbleText: (label, style = 'working') => showBubble(label, style, 0),
       setAgentState: (state, label) => {
         const act = activeRenderActor; if (!act) return;
-        const map = { thinking: ['Thinking','focused',label||'🤔 Thinking…'], working: ['Idle','focused',label||'⚡ Working…'], approval: ['Goodbye','neutral',label||'✋ Waiting for Allow'], completed: ['Clapping','happy',label||'🎉 Completed!'], sleepy: ['Sleepy','neutral',''] };
+        const map = { thinking: ['Thinking','focused',label||'🤔 深度思考中…'], working: ['Idle','focused',label||'⚡ 执行任务中…'], approval: ['Goodbye','neutral',label||'✋ 等待你点 Allow 授权'], completed: ['Clapping','happy',label||'🎉 任务已完成！'], sleepy: ['Sleepy','neutral',''] };
         const [clip, mood, txt] = map[state] || ['Idle','neutral',''];
         returnClipName = state === 'completed' ? 'Idle' : clip;
         currentMood = mood;
@@ -791,7 +791,7 @@
         bridge({ type: 'activeChanged', slug: activeSlug });
         showVisiblePair(actors.get(activeSlug), null);
       } else {
-        showBubble('📁 Drop any .vrm or .pmx into wardrobe/', 'approval', 0);
+        showBubble('📁 将 .vrm 或 .pmx 模型拖入 wardrobe/ 目录', 'approval', 0);
       }
       clock.getDelta();
       animate();

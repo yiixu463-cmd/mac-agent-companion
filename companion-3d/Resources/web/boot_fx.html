@@ -1,0 +1,719 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>MacAgentCompanion · 可定制全屏唤醒演出引擎</title>
+<script type="importmap">
+{
+  "imports": {
+    "three": "./lib/three.module.min.js",
+    "@pixiv/three-vrm": "./lib/three-vrm.module.min.js"
+  }
+}
+</script>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body { width: 100%; height: 100%; overflow: hidden; background: transparent !important; pointer-events: none; }
+  canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; pointer-events: none; }
+  #fx-back  { z-index: 1; }
+  #gl-stage { z-index: 2; }
+  #fx-front { z-index: 3; }
+</style>
+</head>
+<body>
+  <canvas id="fx-back"></canvas>
+  <canvas id="gl-stage"></canvas>
+  <canvas id="fx-front"></canvas>
+
+  <script type="module">
+    import * as THREE from 'three';
+    import { MMDLoader } from './lib/MMDLoader.js';
+    import { MMDAnimationHelper } from './lib/MMDAnimationHelper.js';
+    import { GLTFLoader } from './lib/GLTFLoader.js';
+    import { VRMLoaderPlugin } from '@pixiv/three-vrm';
+
+    const THEMES = {
+      electro_violet: {
+        primary: [168, 85, 247], secondary: [232, 121, 249], accent: [103, 232, 249],
+        voidA: 'rgba(14,4,38,', voidB: 'rgba(48,12,98,', bladeHex: 0xe879f9, outerHex: 0x7c3aed,
+        title: '奥义 · 断空雷鸣', subtitle: '此刻，寂灭之时 · 自定义全屏唤醒演出'
+      },
+      cyber_cyan: {
+        primary: [34, 211, 238], secondary: [56, 189, 248], accent: [167, 243, 208],
+        voidA: 'rgba(4,20,36,', voidB: 'rgba(10,54,84,', bladeHex: 0x38bdf8, outerHex: 0x0284c7,
+        title: '系统觉醒 · 霓虹破界', subtitle: 'CYBER AWAKENING · 自定义全屏唤醒皮肤'
+      },
+      crimson_blade: {
+        primary: [244, 63, 94], secondary: [251, 146, 60], accent: [254, 215, 170],
+        voidA: 'rgba(36,4,14,', voidB: 'rgba(88,12,28,', bladeHex: 0xfb7185, outerHex: 0xe11d48,
+        title: '终结技 · 绯红斩月', subtitle: 'CRIMSON SLASH · 自定义全屏唤醒演出'
+      },
+      gold_divine: {
+        primary: [245, 158, 11], secondary: [253, 224, 71], accent: [254, 249, 195],
+        voidA: 'rgba(30,20,4,', voidB: 'rgba(74,48,8,', bladeHex: 0xfde047, outerHex: 0xd97706,
+        title: '天权降临 · 鎏金破晓', subtitle: 'GOLDEN DAWN · 自定义全屏唤醒演出'
+      }
+    };
+
+    const params = new URLSearchParams(location.search);
+    const muted = params.get('muted') === '1';
+    const dockXNorm = parseFloat(params.get('dx') || '0.92');
+    const dockYNorm = parseFloat(params.get('dy') || '0.84');
+    const modelParam = params.get('model') || '';
+    const extParam = (params.get('ext') || '').toLowerCase();
+    const themeParam = params.get('theme') || '';
+
+    const bridge = (msg) => {
+      try { window.webkit?.messageHandlers?.bootFxBridge?.postMessage(msg); } catch (_) {}
+    };
+
+    let cfg = {
+      enabled: true,
+      theme: themeParam || 'electro_violet',
+      title: '',
+      subtitle: '',
+      audio: './wardrobe/voices/boot_fx.wav',
+      wireframeIntro: true,
+      digitalRain: true,
+      spaceRift: true
+    };
+
+    try {
+      const r = await fetch('./wardrobe/boot_fx.json', { cache: 'no-store' });
+      if (r.ok) {
+        const userCfg = await r.json();
+        cfg = { ...cfg, ...userCfg };
+        if (themeParam) cfg.theme = themeParam;
+      }
+    } catch (_) {}
+
+    const TH = THEMES[cfg.theme] || THEMES.electro_violet;
+    const rgba = (rgb, a) => `rgba(${rgb[0]},${rgb[1]},${rgb[2]},${a})`;
+    const TITLE_TEXT = cfg.title || TH.title;
+    const SUB_TEXT = cfg.subtitle || TH.subtitle;
+
+    const TOTAL_DUR = 3.82;
+    const SLASH_T = 1.82;
+
+    const backCanvas = document.getElementById('fx-back');
+    const frontCanvas = document.getElementById('fx-front');
+    const glCanvas = document.getElementById('gl-stage');
+    const bctx = backCanvas.getContext('2d');
+    const fctx = frontCanvas.getContext('2d');
+
+    let W = window.innerWidth || 1728;
+    let H = window.innerHeight || 1117;
+    const DPR = Math.min(window.devicePixelRatio || 2, 2);
+
+    function resizeCanvases() {
+      W = window.innerWidth || 1728;
+      H = window.innerHeight || 1117;
+      for (const c of [backCanvas, frontCanvas]) {
+        c.width = Math.round(W * DPR);
+        c.height = Math.round(H * DPR);
+      }
+      bctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+      fctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    }
+    resizeCanvases();
+
+    const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+    const lerp = (a, b, t) => a + (b - a) * t;
+    const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+    const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+    const easeOutExpo = (t) => (t >= 1 ? 1 : 1 - Math.pow(2, -10 * clamp(t)));
+    const easeInOutQuart = (t) => { const x = clamp(t); return x < 0.5 ? 8*x*x*x*x : 1 - Math.pow(-2*x+2, 4)/2; };
+
+    function makeRng(seed) {
+      let s = seed >>> 0;
+      return () => { s = (s * 1664525 + 1013904223) >>> 0; return s / 4294967296; };
+    }
+    const rng = makeRng(20261205);
+
+    const rainDrops = Array.from({ length: 68 }, () => ({
+      x: rng(), y: rng(), len: 42 + rng() * 115, speed: 0.24 + rng() * 0.50,
+      col: rng() < 0.28 ? TH.accent : (rng() < 0.65 ? TH.primary : TH.secondary),
+      alpha: 0.16 + rng() * 0.34, w: 1.0 + rng() * 1.4
+    }));
+
+    const speedLines = Array.from({ length: 72 }, (_, i) => ({
+      ang: (i / 72) * Math.PI * 2 + (rng() - 0.5) * 0.05,
+      r0: 0.20 + rng() * 0.18, r1: 0.72 + rng() * 0.42,
+      w: 1.0 + rng() * 2.8, bright: rng() > 0.55
+    }));
+
+    const RIFT_SEGMENTS = 30;
+    const riftNoise = Array.from({ length: RIFT_SEGMENTS + 1 }, (_, i) => {
+      const u = i / RIFT_SEGMENTS;
+      const ef = Math.sin(u * Math.PI);
+      return { u, perpOff: (rng() - 0.5) * 34 * ef, widthScale: (0.45 + rng() * 0.95) * Math.pow(ef, 0.52) };
+    });
+
+    const riftStars = Array.from({ length: 130 }, () => ({
+      x: rng(), y: rng(), r: 0.7 + rng() * 2.2, tw: rng() * Math.PI * 2
+    }));
+
+    const shards = Array.from({ length: 42 }, () => {
+      const u = 0.08 + rng() * 0.84, side = rng() < 0.5 ? -1 : 1, sz = 16 + rng() * 44;
+      const sides = rng() < 0.6 ? 3 : 4, pts = [];
+      for (let k = 0; k < sides; k++) {
+        const a = (k / sides) * Math.PI * 2 + (rng() - 0.5) * 0.6;
+        const rad = sz * (0.55 + rng() * 0.6);
+        pts.push([Math.cos(a) * rad, Math.sin(a) * rad]);
+      }
+      return {
+        u, side, delay: rng() * 0.24,
+        vx: side * (60 + rng() * 240) + (rng() - 0.5) * 140,
+        vy: side * (110 + rng() * 310) + (rng() - 0.5) * 90,
+        rot: rng() * Math.PI * 2, vrot: (rng() - 0.5) * 6.5, pts
+      };
+    });
+
+    const petals = Array.from({ length: 62 }, () => ({
+      u: 0.06 + rng() * 0.88, ox: (rng() - 0.5) * 120, oy: (rng() - 0.5) * 120,
+      burstX: (rng() - 0.5) * 460, burstY: (rng() - 0.5) * 340,
+      homing: rng() < 0.58, size: 6.5 + rng() * 11.5,
+      rot: rng() * Math.PI * 2, vrot: (rng() - 0.5) * 5.2, phase: rng() * Math.PI * 2,
+      col: rng() < 0.35 ? [255, 255, 255] : (rng() < 0.72 ? TH.secondary : TH.primary)
+    }));
+
+    const drawSparks = Array.from({ length: 48 }, () => ({
+      ang: rng() * Math.PI * 2, speed: 90 + rng() * 280, phase: rng(), size: 1.5 + rng() * 3.0
+    }));
+
+    function riftPoint(u) {
+      return [lerp(W * 1.06, -W * 0.06, u), lerp(H * 0.22, H * 0.76, u)];
+    }
+
+    function drawLightning(ctx, x1, y1, x2, y2, disp, depth, alpha, widthScale = 1.0) {
+      if (alpha <= 0.01) return;
+      const pts = [[x1, y1], [x2, y2]];
+      let dCur = disp;
+      for (let d = 0; d < depth; d++) {
+        for (let i = pts.length - 1; i > 0; i--) {
+          const [ax, ay] = pts[i - 1], [bx, by] = pts[i];
+          const dx = bx - ax, dy = by - ay, len = Math.hypot(dx, dy) || 1;
+          const off = (Math.random() - 0.5) * 2 * dCur;
+          pts.splice(i, 0, [(ax + bx) * 0.5 - (dy / len) * off, (ay + by) * 0.5 + (dx / len) * off]);
+        }
+        dCur *= 0.54;
+      }
+      ctx.save();
+      ctx.globalCompositeOperation = 'lighter';
+      ctx.lineCap = 'round'; ctx.lineJoin = 'round';
+      for (const [col, lw] of [
+        [rgba(TH.primary, 0.36 * alpha), 12 * widthScale],
+        [rgba(TH.secondary, 0.75 * alpha), 4.4 * widthScale],
+        [`rgba(255,255,255,${0.98 * alpha})`, 1.7 * widthScale],
+      ]) {
+        ctx.beginPath();
+        ctx.moveTo(pts[0][0], pts[0][1]);
+        for (let i = 1; i < pts.length; i++) ctx.lineTo(pts[i][0], pts[i][1]);
+        ctx.strokeStyle = col; ctx.lineWidth = lw; ctx.stroke();
+      }
+      ctx.restore();
+    }
+
+    function drawArcaneRing(ctx, cx, cy, R, t, alpha, charge) {
+      if (alpha <= 0.005) return;
+      ctx.save();
+      ctx.translate(cx, cy);
+      ctx.globalCompositeOperation = 'lighter';
+      const rg = ctx.createRadialGradient(0, 0, R * 0.45, 0, 0, R * 1.38);
+      rg.addColorStop(0, rgba(TH.primary, 0.25 * alpha));
+      rg.addColorStop(0.55, rgba(TH.secondary, (0.18 + 0.16 * charge) * alpha));
+      rg.addColorStop(1, rgba(TH.primary, 0));
+      ctx.fillStyle = rg;
+      ctx.beginPath(); ctx.arc(0, 0, R * 1.38, 0, Math.PI * 2); ctx.fill();
+
+      ctx.save();
+      ctx.rotate(t * (0.28 + charge * 0.65));
+      ctx.strokeStyle = rgba(TH.secondary, (0.62 + 0.35 * charge) * alpha);
+      ctx.lineWidth = 3.2; ctx.beginPath(); ctx.arc(0, 0, R, 0, Math.PI * 2); ctx.stroke();
+      ctx.strokeStyle = rgba(TH.primary, 0.55 * alpha);
+      ctx.lineWidth = 1.6; ctx.beginPath(); ctx.arc(0, 0, R * 0.89, 0, Math.PI * 2); ctx.stroke();
+
+      const litCount = Math.floor(36 * clamp(0.18 + charge * 0.86));
+      for (let i = 0; i < 36; i++) {
+        const a = (i / 36) * Math.PI * 2 - Math.PI / 2, isMajor = i % 6 === 0, lit = i <= litCount;
+        ctx.beginPath();
+        ctx.moveTo(Math.cos(a) * R * (isMajor ? 0.82 : 0.885), Math.sin(a) * R * (isMajor ? 0.82 : 0.885));
+        ctx.lineTo(Math.cos(a) * R * (isMajor ? 1.06 : 1.015), Math.sin(a) * R * (isMajor ? 1.06 : 1.015));
+        ctx.strokeStyle = lit ? `rgba(255,255,255,${(isMajor ? 0.96 : 0.78) * alpha})` : rgba(TH.primary, 0.25 * alpha);
+        ctx.lineWidth = isMajor ? 4.2 : 2.2; ctx.stroke();
+        if (isMajor && lit) {
+          ctx.fillStyle = rgba(TH.secondary, 0.95 * alpha);
+          ctx.beginPath(); ctx.arc(Math.cos(a) * R * 0.945, Math.sin(a) * R * 0.945, 6.0 + charge * 2.5, 0, Math.PI * 2); ctx.fill();
+        }
+      }
+      ctx.restore();
+
+      ctx.save();
+      ctx.rotate(-t * (0.42 + charge * 0.9));
+      const tr = R * 0.34;
+      ctx.strokeStyle = rgba(TH.secondary, (0.45 + 0.45 * charge) * alpha);
+      ctx.lineWidth = 2.6; ctx.beginPath(); ctx.arc(0, 0, tr * 1.48, 0, Math.PI * 2); ctx.stroke();
+      for (let k = 0; k < 3; k++) {
+        ctx.save(); ctx.rotate((k / 3) * Math.PI * 2);
+        ctx.fillStyle = rgba(TH.secondary, (0.68 + 0.32 * charge) * alpha);
+        ctx.beginPath(); ctx.arc(0, -tr * 0.68, tr * 0.30, 0, Math.PI * 2); ctx.fill();
+        ctx.strokeStyle = rgba(TH.primary, (0.62 + 0.36 * charge) * alpha);
+        ctx.lineWidth = tr * 0.20; ctx.lineCap = 'round';
+        ctx.beginPath(); ctx.arc(0, 0, tr * 0.72, -Math.PI * 0.48, -Math.PI * 0.02); ctx.stroke();
+        ctx.restore();
+      }
+      ctx.restore();
+      ctx.restore();
+    }
+
+    function buildEnergyKatana() {
+      const sword = new THREE.Group();
+      const hilt = new THREE.Mesh(new THREE.CylinderGeometry(0.11, 0.13, 3.0, 10), new THREE.MeshBasicMaterial({ color: 0x1e1b4b }));
+      hilt.position.y = -1.3; sword.add(hilt);
+      const tsuba = new THREE.Mesh(new THREE.CylinderGeometry(0.48, 0.48, 0.14, 6), new THREE.MeshBasicMaterial({ color: TH.bladeHex }));
+      tsuba.position.y = 0.2; sword.add(tsuba);
+
+      const bladeLen = 15.8, segs = 28;
+      function makeGeo(width, thickness, ls = 1.0) {
+        const pts = [];
+        for (let i = 0; i <= segs; i++) {
+          const u = i / segs;
+          pts.push(new THREE.Vector3(-1.15 * Math.pow(u, 2.25), 0.28 + u * bladeLen * ls, 0));
+        }
+        const curve = new THREE.CatmullRomCurve3(pts);
+        const geo = new THREE.TubeGeometry(curve, segs, width, 6, false);
+        const pos = geo.attributes.position;
+        for (let i = 0; i < pos.count; i++) {
+          const y = pos.getY(i), u = clamp((y - 0.28) / (bladeLen * ls)), cPt = curve.getPoint(u);
+          const taper = u > 0.78 ? Math.max(0.015, 1.0 - (u - 0.78) / 0.22) : (1.0 - u * 0.26);
+          pos.setXYZ(i, cPt.x + (pos.getX(i) - cPt.x) * taper * 1.35, y, cPt.z + (pos.getZ(i) - cPt.z) * taper * 0.18);
+        }
+        geo.computeVertexNormals(); return geo;
+      }
+      sword.add(new THREE.Mesh(makeGeo(0.13, 0.05, 1.0), new THREE.MeshBasicMaterial({ color: 0xffffff })));
+      sword.add(new THREE.Mesh(makeGeo(0.24, 0.10, 1.015), new THREE.MeshBasicMaterial({ color: TH.bladeHex, transparent: true, opacity: 0.68, blending: THREE.AdditiveBlending, depthWrite: false })));
+      const bladeOuter = new THREE.Mesh(makeGeo(0.44, 0.20, 1.03), new THREE.MeshBasicMaterial({ color: TH.outerHex, transparent: true, opacity: 0.34, blending: THREE.AdditiveBlending, depthWrite: false }));
+      sword.add(bladeOuter);
+
+      const helixGroup = new THREE.Group();
+      for (let h = 0; h < 2; h++) {
+        const pts = [];
+        for (let i = 0; i <= 32; i++) {
+          const u = i / 32, y = 0.5 + u * (bladeLen - 0.8), ang = u * Math.PI * 8.0 + h * Math.PI;
+          const rad = (0.24 + 0.12 * Math.sin(u * Math.PI)) * (1 - u * 0.45);
+          pts.push(new THREE.Vector3(-1.15 * Math.pow(u, 2.25) + Math.cos(ang) * rad, y, Math.sin(ang) * rad));
+        }
+        helixGroup.add(new THREE.Mesh(
+          new THREE.TubeGeometry(new THREE.CatmullRomCurve3(pts), 36, 0.032, 5, false),
+          new THREE.MeshBasicMaterial({ color: h === 0 ? 0xffffff : TH.bladeHex, transparent: true, opacity: 0.86, blending: THREE.AdditiveBlending, depthWrite: false })
+        ));
+      }
+      sword.add(helixGroup);
+      sword.userData = { helixGroup, bladeOuter };
+      return sword;
+    }
+
+    const renderer = new THREE.WebGLRenderer({ canvas: glCanvas, alpha: true, antialias: true, powerPreference: 'high-performance' });
+    renderer.setPixelRatio(DPR);
+    renderer.setSize(W, H, false);
+    renderer.setClearColor(0x000000, 0);
+    renderer.outputColorSpace = THREE.SRGBColorSpace;
+
+    const scene = new THREE.Scene();
+    const camera = new THREE.PerspectiveCamera(35, W / H, 0.1, 200);
+    camera.position.set(0, 16.6, 24.5);
+    camera.lookAt(0, 16.3, 0);
+
+    scene.add(new THREE.AmbientLight(0xd8c4f8, 0.52));
+    const keyLight = new THREE.DirectionalLight(0xfffcf8, 0.98); keyLight.position.set(10, 25, 30); scene.add(keyLight);
+    const rimLight = new THREE.DirectionalLight(TH.outerHex, 1.35); rimLight.position.set(-16, 20, -18); scene.add(rimLight);
+    const chestLight = new THREE.PointLight(TH.bladeHex, 0, 12, 1.5); chestLight.position.set(0, 15.1, 2.2); scene.add(chestLight);
+
+    const actorGroup = new THREE.Group(); scene.add(actorGroup);
+    const sword = buildEnergyKatana(); sword.visible = false; scene.add(sword);
+
+    let pmxMesh = null, vrmObj = null, wireMesh = null, grantSolver = null;
+    const boneByName = new Map(), restQuats = new Map();
+
+    function alignPmxBone(fromName, toName, targetDir) {
+      const fb = boneByName.get(fromName), tb = boneByName.get(toName);
+      if (!fb || !tb || !pmxMesh) return;
+      const p0 = new THREE.Vector3(), p1 = new THREE.Vector3();
+      fb.getWorldPosition(p0); tb.getWorldPosition(p1);
+      const cur = p1.sub(p0); if (cur.lengthSq() < 1e-8) return;
+      cur.normalize();
+      const dQ = new THREE.Quaternion().setFromUnitVectors(cur, targetDir.clone().normalize());
+      const parQ = new THREE.Quaternion(), curQ = new THREE.Quaternion();
+      if (fb.parent) fb.parent.getWorldQuaternion(parQ);
+      fb.getWorldQuaternion(curQ);
+      fb.quaternion.copy(parQ.invert().multiply(dQ.multiply(curQ)));
+      pmxMesh.updateMatrixWorld(true);
+    }
+
+    function applyBoneEuler(name, rx, ry, rz) {
+      const b = boneByName.get(name), rq = restQuats.get(name);
+      if (!b || !rq) return;
+      b.quaternion.copy(rq).multiply(new THREE.Quaternion().setFromEuler(new THREE.Euler(rx, ry, rz, 'YXZ')));
+    }
+
+    function updateScene(t) {
+      const pDraw = easeInOutQuart((t - 0.62) / 0.80);
+      const pCharge = easeOutCubic((t - 1.38) / 0.40);
+      const pSlash = easeOutExpo((t - SLASH_T) / 0.14);
+      const pFollow = easeOutCubic((t - 1.96) / 0.75);
+
+      const fadeIn = smoothstep(0.02, 0.24, t);
+      const fadeOut = 1.0 - smoothstep(2.42, 3.05, t);
+      glCanvas.style.opacity = (fadeIn * fadeOut).toFixed(3);
+
+      const chestGlow = smoothstep(0.45, 0.82, t) * (1.0 - smoothstep(1.42, 1.85, t));
+      chestLight.intensity = chestGlow * 6.8 + (t >= SLASH_T && t < 2.20 ? (1 - (t - SLASH_T)/0.38) * 10.5 : 0);
+
+      if (pmxMesh) {
+        for (const [nm, q] of restQuats) { const b = boneByName.get(nm); if (b) b.quaternion.copy(q); }
+        pmxMesh.updateMatrixWorld(true);
+        let spineY = lerp(lerp(lerp(0.18, -0.22, pDraw), -0.44, pCharge), 0.56, pSlash);
+        spineY = lerp(spineY, 0.44, pFollow);
+        const spineX = lerp(lerp(-0.04, -0.09, pCharge), 0.18, pSlash);
+        applyBoneEuler('上半身', spineX * 0.45, spineY * 0.45, 0);
+        applyBoneEuler('上半身2', spineX * 0.55, spineY * 0.55, 0);
+        applyBoneEuler('首', -spineX * 0.4, -spineY * 0.45, 0);
+        applyBoneEuler('頭', lerp(0.08, 0.02, pCharge) - pSlash * 0.08, -spineY * 0.42, 0);
+        pmxMesh.updateMatrixWorld(true);
+
+        const rUp = new THREE.Vector3(-0.34,-0.48,0.81).lerp(new THREE.Vector3(-0.84,0.34,0.42), pDraw).lerp(new THREE.Vector3(-0.62,0.74,0.26), pCharge).lerp(new THREE.Vector3(0.62,-0.52,0.59), pSlash);
+        const rLo = new THREE.Vector3(0.78,0.46,0.42).lerp(new THREE.Vector3(-0.26,0.78,0.57), pDraw).lerp(new THREE.Vector3(-0.08,0.88,0.47), pCharge).lerp(new THREE.Vector3(0.78,-0.46,0.42), pSlash);
+        alignPmxBone('右腕', '右ひじ', rUp);
+        alignPmxBone('右ひじ', '右手首', rLo);
+
+        const lUp = new THREE.Vector3(0.54,-0.78,-0.32).lerp(new THREE.Vector3(0.62,-0.18,0.76), pCharge).lerp(new THREE.Vector3(0.74,-0.55,-0.38), pSlash);
+        const lLo = new THREE.Vector3(0.34,-0.72,0.60).lerp(new THREE.Vector3(0.28,0.22,0.93), pCharge).lerp(new THREE.Vector3(0.68,-0.45,-0.58), pSlash);
+        alignPmxBone('左腕', '左ひじ', lUp);
+        alignPmxBone('左ひじ', '左手首', lLo);
+        if (grantSolver) grantSolver.update();
+        pmxMesh.updateMatrixWorld(true);
+      } else if (vrmObj) {
+        // Universal VRM humanoid pose for any GitHub user's .vrm avatar!
+        const h = vrmObj.humanoid;
+        const spine = h?.getNormalizedBoneNode('spine');
+        const chest = h?.getNormalizedBoneNode('chest');
+        const rUpper = h?.getNormalizedBoneNode('rightUpperArm');
+        const rLower = h?.getNormalizedBoneNode('rightLowerArm');
+        const lUpper = h?.getNormalizedBoneNode('leftUpperArm');
+        const yTwist = lerp(lerp(0.18, -0.40, pCharge), 0.52, pSlash);
+        if (spine) spine.rotation.set(lerp(0, 0.14, pSlash), yTwist * 0.5, 0);
+        if (chest) chest.rotation.set(0, yTwist * 0.5, 0);
+        if (rUpper) rUpper.rotation.set(lerp(-0.4, -1.3, pCharge) + pSlash * 1.9, lerp(0.5, -0.3, pDraw), lerp(-0.9, 0.6, pCharge) - pSlash * 1.4);
+        if (rLower) rLower.rotation.set(0, lerp(1.1, 0.3, pCharge), lerp(-0.4, 0.2, pSlash));
+        if (lUpper) lUpper.rotation.set(0, 0, lerp(1.1, 0.5, pCharge));
+        vrmObj.update(1 / 60);
+      }
+
+      if (wireMesh && cfg.wireframeIntro) {
+        const wa = smoothstep(0.0, 0.14, t) * (1.0 - smoothstep(0.32, 0.68, t)) * 0.54;
+        wireMesh.visible = wa > 0.01;
+        wireMesh.material.opacity = wa;
+      }
+
+      // Position & orient 3D glowing katana
+      if (t >= 0.56) {
+        sword.visible = true;
+        const pChest = new THREE.Vector3(0, 15.2, 1.5);
+        const pHand = new THREE.Vector3(-2.6, 17.5, 2.2);
+        const rb = boneByName.get('右手首') || vrmObj?.humanoid?.getNormalizedBoneNode('rightHand');
+        const cb = boneByName.get('上半身2') || vrmObj?.humanoid?.getNormalizedBoneNode('chest');
+        if (cb) { cb.getWorldPosition(pChest); pChest.z += 1.25; }
+        if (rb) { rb.getWorldPosition(pHand); }
+
+        if (t < 1.38) {
+          const u = easeInOutQuart((t - 0.56) / 0.82);
+          const dir = pHand.clone().sub(pChest);
+          if (dir.lengthSq() < 0.04) dir.set(-0.62, 0.72, 0.32);
+          dir.normalize();
+          sword.position.copy(pChest).lerp(pHand, 0.15 + 0.85 * u);
+          sword.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir);
+          sword.scale.set(1.0, 0.08 + 0.92 * u, 1.0);
+        } else {
+          sword.position.copy(pHand);
+          sword.scale.setScalar(1.08 * clamp(1.0 - smoothstep(2.40, 2.95, t)));
+          const curDir = new THREE.Vector3(-0.76, 0.62, 0.20).normalize().lerp(new THREE.Vector3(0.82, -0.44, 0.36).normalize(), pSlash).normalize();
+          sword.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), curDir);
+        }
+        sword.userData.helixGroup.rotation.y = t * 14.0;
+      } else {
+        sword.visible = false;
+      }
+
+      const baseZ = lerp(25.2, 21.8, easeOutCubic(t / 0.55));
+      const finalZ = lerp(lerp(baseZ, 20.6, pCharge), 23.6, pSlash);
+      const camY = lerp(16.6, 17.3, pCharge) - pSlash * 0.6;
+      let sx = 0, sy = 0;
+      if (t >= SLASH_T && t < SLASH_T + 0.42) {
+        const dec = Math.exp(-(t - SLASH_T) * 10.5);
+        sx = Math.sin(t * 165) * 0.72 * dec; sy = Math.cos(t * 140) * 0.55 * dec;
+      }
+      camera.fov = lerp(35.0, 32.0, pCharge) + pSlash * 7.0;
+      camera.updateProjectionMatrix();
+      camera.position.set(lerp(-0.35, 0.25, pCharge) + sx, camY + sy, finalZ);
+      camera.lookAt(sx * 0.3, lerp(16.25, 16.95, pCharge) - pSlash * 0.45, 0);
+      camera.rotation.z += lerp(-0.04, -0.075, pCharge) + pSlash * 0.13;
+      actorGroup.position.y = lerp(-2.2, 0, easeOutCubic(t / 0.42));
+    }
+
+    function renderBackFX(t) {
+      bctx.clearRect(0, 0, W, H);
+      const domAlpha = smoothstep(0.0, 0.32, t) * (1.0 - smoothstep(2.45, 3.38, t));
+      if (domAlpha > 0.005) {
+        const vig = bctx.createRadialGradient(W * 0.5, H * 0.48, H * 0.08, W * 0.5, H * 0.5, W * 0.72);
+        vig.addColorStop(0, `${TH.voidB}${0.46 * domAlpha})`);
+        vig.addColorStop(0.55, `${TH.voidA}${0.74 * domAlpha})`);
+        vig.addColorStop(1, `rgba(4,2,12,${0.84 * domAlpha})`);
+        bctx.fillStyle = vig; bctx.fillRect(0, 0, W, H);
+      }
+      if (cfg.digitalRain) {
+        const ra = smoothstep(0.05, 0.40, t) * (1.0 - smoothstep(2.15, 2.95, t));
+        if (ra > 0.01) {
+          bctx.save(); bctx.globalCompositeOperation = 'lighter';
+          for (const d of rainDrops) {
+            const yy = ((d.y + t * d.speed) % 1.25 - 0.15) * H, xx = d.x * W;
+            const grd = bctx.createLinearGradient(xx, yy - d.len, xx, yy);
+            grd.addColorStop(0, rgba(d.col, 0)); grd.addColorStop(1, rgba(d.col, 1));
+            bctx.globalAlpha = d.alpha * ra; bctx.strokeStyle = grd; bctx.lineWidth = d.w;
+            bctx.beginPath(); bctx.moveTo(xx, yy - d.len); bctx.lineTo(xx, yy); bctx.stroke();
+          }
+          bctx.restore();
+        }
+      }
+      const haloAlpha = smoothstep(0.04, 0.36, t) * (1.0 - smoothstep(2.15, 2.85, t));
+      const charge = smoothstep(0.55, 1.78, t);
+      const haloR = Math.min(W, H) * (0.29 + 0.08 * easeOutCubic(t / 0.48) + 0.05 * charge + (t >= SLASH_T ? 0.14 * easeOutCubic((t - SLASH_T)/0.45) : 0));
+      drawArcaneRing(bctx, W * 0.5, H * 0.44, haloR, t, haloAlpha, charge);
+
+      if (t >= 1.24 && t < SLASH_T + 0.06) {
+        const u = clamp((t - 1.24) / (SLASH_T - 1.24)), cx = W * 0.5, cy = H * 0.46, maxR = Math.hypot(W, H) * 0.62;
+        bctx.save(); bctx.globalCompositeOperation = 'lighter';
+        for (const sl of speedLines) {
+          bctx.strokeStyle = sl.bright ? rgba(TH.secondary, 0.55 * u) : rgba(TH.primary, 0.36 * u);
+          bctx.lineWidth = sl.w * (0.6 + u * 0.9);
+          bctx.beginPath();
+          bctx.moveTo(cx + Math.cos(sl.ang) * maxR * sl.r0 * (1 - u * 0.55), cy + Math.sin(sl.ang) * maxR * sl.r0 * (1 - u * 0.55));
+          bctx.lineTo(cx + Math.cos(sl.ang) * maxR * sl.r1, cy + Math.sin(sl.ang) * maxR * sl.r1);
+          bctx.stroke();
+        }
+        bctx.restore();
+      }
+      if (t >= 0.42 && t < 2.45) {
+        const ba = (t >= SLASH_T && t < 2.20) ? (1 - (t - SLASH_T) / 0.38) * 0.95 : smoothstep(0.42, 0.9, t) * (1 - smoothstep(1.85, 2.45, t)) * 0.48;
+        for (let i = 0; i < (t >= SLASH_T && t < 2.10 ? 5 : 2); i++) {
+          if (Math.random() < 0.72) {
+            const ang = Math.random() * Math.PI * 2, r1 = haloR * 0.45, r2 = haloR * (1.25 + Math.random() * 0.85);
+            drawLightning(bctx, W*0.5 + Math.cos(ang)*r1, H*0.44 + Math.sin(ang)*r1, W*0.5 + Math.cos(ang+(Math.random()-0.5)*0.45)*r2, H*0.44 + Math.sin(ang+(Math.random()-0.5)*0.45)*r2, 58, 4, ba, 0.95);
+          }
+        }
+      }
+    }
+
+    function renderFrontFX(t) {
+      fctx.clearRect(0, 0, W, H);
+      if (cfg.wireframeIntro && t >= 0.04 && t <= 0.64) {
+        const u = (t - 0.04) / 0.60, sy = lerp(H * 0.08, H * 0.92, easeInOutQuart(u)), a = Math.sin(u * Math.PI);
+        fctx.save(); fctx.globalCompositeOperation = 'lighter';
+        const sg = fctx.createLinearGradient(0, sy - 42, 0, sy + 42);
+        sg.addColorStop(0, rgba(TH.accent, 0)); sg.addColorStop(0.5, rgba(TH.primary, 0.50 * a)); sg.addColorStop(1, rgba(TH.accent, 0));
+        fctx.fillStyle = sg; fctx.fillRect(0, sy - 42, W, 84);
+        fctx.fillStyle = `rgba(255,255,255,${0.84 * a})`; fctx.fillRect(W * 0.18, sy - 1.2, W * 0.64, 2.4);
+        fctx.restore();
+      }
+
+      if (t >= 0.48 && t <= 1.58) {
+        const cx = W * 0.5, cy = H * 0.54;
+        const env = smoothstep(0.48, 0.72, t) * (1.0 - smoothstep(1.24, 1.58, t));
+        const pulse = 1.0 + 0.14 * Math.sin(t * 48);
+        fctx.save(); fctx.globalCompositeOperation = 'lighter';
+        const orb = fctx.createRadialGradient(cx, cy, 0, cx, cy, 175 * env * pulse);
+        orb.addColorStop(0, `rgba(255,255,255,${0.98 * env})`);
+        orb.addColorStop(0.25, rgba(TH.secondary, 0.85 * env));
+        orb.addColorStop(0.6, rgba(TH.primary, 0.45 * env));
+        orb.addColorStop(1, rgba(TH.primary, 0));
+        fctx.fillStyle = orb; fctx.beginPath(); fctx.arc(cx, cy, 185 * env * pulse, 0, Math.PI * 2); fctx.fill();
+        const fw = 420 * env * pulse;
+        const hg = fctx.createLinearGradient(cx - fw, cy, cx + fw, cy);
+        hg.addColorStop(0, rgba(TH.primary, 0)); hg.addColorStop(0.5, `rgba(255,255,255,${0.98 * env})`); hg.addColorStop(1, rgba(TH.primary, 0));
+        fctx.fillStyle = hg;
+        fctx.beginPath(); fctx.ellipse(cx, cy, fw, 9 * env, -0.18, 0, Math.PI * 2); fctx.fill();
+        fctx.beginPath(); fctx.ellipse(cx, cy, 165 * env, 7 * env, Math.PI / 2 - 0.18, 0, Math.PI * 2); fctx.fill();
+        for (const sp of drawSparks) {
+          const su = ((t - 0.48) * 1.6 + sp.phase) % 1.0, dist = 16 + su * sp.speed;
+          fctx.fillStyle = rgba(TH.secondary, (1 - su) * env * 0.9);
+          fctx.beginPath(); fctx.arc(cx + Math.cos(sp.ang) * dist, cy + Math.sin(sp.ang) * dist, sp.size, 0, Math.PI * 2); fctx.fill();
+        }
+        fctx.restore();
+      }
+
+      if (t >= SLASH_T && t < SLASH_T + 0.085) {
+        const dt = (t - SLASH_T) / 0.085;
+        fctx.fillStyle = dt < 0.32 ? `rgba(255,250,255,${0.88})` : rgba(TH.primary, (1 - (dt - 0.32) / 0.68) * 0.48);
+        fctx.fillRect(0, 0, W, H);
+      }
+
+      if (cfg.spaceRift && t >= SLASH_T && t < 3.32) {
+        const dt = t - SLASH_T;
+        const riftHalfW = 74 * easeOutExpo(dt / 0.14) * (1.0 - smoothstep(0.68, 1.48, dt) * 0.92);
+        const edgeAlpha = 1.0 - smoothstep(0.95, 1.48, dt);
+        if (riftHalfW > 1.2 && edgeAlpha > 0.01) {
+          const [x0, y0] = riftPoint(0), [x1, y1] = riftPoint(1);
+          const dx = x1 - x0, dy = y1 - y0, len = Math.hypot(dx, dy) || 1, nx = -dy / len, ny = dx / len;
+          const topPts = [], botPts = [];
+          for (const rn of riftNoise) {
+            const [bx, by] = riftPoint(rn.u), hw = riftHalfW * rn.widthScale;
+            topPts.push([bx + nx * (rn.perpOff + hw), by + ny * (rn.perpOff + hw)]);
+            botPts.push([bx + nx * (rn.perpOff - hw), by + ny * (rn.perpOff - hw)]);
+          }
+          const buildPath = () => {
+            fctx.beginPath(); fctx.moveTo(topPts[0][0], topPts[0][1]);
+            for (let i = 1; i < topPts.length; i++) fctx.lineTo(topPts[i][0], topPts[i][1]);
+            for (let i = botPts.length - 1; i >= 0; i--) fctx.lineTo(botPts[i][0], botPts[i][1]);
+            fctx.closePath();
+          };
+          fctx.save(); buildPath(); fctx.clip();
+          const vg = fctx.createLinearGradient(0, 0, W, H);
+          vg.addColorStop(0, `${TH.voidA}${0.96 * edgeAlpha})`); vg.addColorStop(0.5, `${TH.voidB}${0.95 * edgeAlpha})`); vg.addColorStop(1, `${TH.voidA}${0.96 * edgeAlpha})`);
+          fctx.fillStyle = vg; fctx.fillRect(0, 0, W, H);
+          for (const st of riftStars) {
+            fctx.fillStyle = `rgba(255,255,255,${(0.45 + 0.55 * Math.sin(t * 9 + st.tw)) * edgeAlpha})`;
+            fctx.beginPath(); fctx.arc(st.x * W, st.y * H, st.r, 0, Math.PI * 2); fctx.fill();
+          }
+          fctx.restore();
+          fctx.save(); fctx.globalCompositeOperation = 'lighter'; fctx.lineJoin = 'round';
+          for (const [col, lw] of [[rgba(TH.primary, 0.58 * edgeAlpha), 28], [rgba(TH.secondary, 0.88 * edgeAlpha), 10], [`rgba(255,255,255,${0.99 * edgeAlpha})`, 3.2]]) {
+            buildPath(); fctx.strokeStyle = col; fctx.lineWidth = lw; fctx.stroke();
+          }
+          fctx.restore();
+        }
+      }
+
+      if (t >= SLASH_T + 0.10 && t < 3.55) {
+        for (const sh of shards) {
+          const st = t - (SLASH_T + 0.10 + sh.delay); if (st <= 0 || st > 1.35) continue;
+          const u = st / 1.35, drag = 1 - Math.exp(-st * 2.4), [bx, by] = riftPoint(sh.u);
+          fctx.save();
+          fctx.translate(bx + sh.vx * drag, by + sh.vy * drag + 45 * st * st);
+          fctx.rotate(sh.rot + sh.vrot * st);
+          fctx.globalAlpha = smoothstep(0, 0.08, u) * (1 - smoothstep(0.45, 1, u));
+          fctx.beginPath(); fctx.moveTo(sh.pts[0][0], sh.pts[0][1]);
+          for (let i = 1; i < sh.pts.length; i++) fctx.lineTo(sh.pts[i][0], sh.pts[i][1]);
+          fctx.closePath();
+          fctx.fillStyle = rgba(TH.primary, 0.36); fctx.fill();
+          fctx.strokeStyle = rgba(TH.secondary, 0.9); fctx.lineWidth = 1.8; fctx.stroke();
+          fctx.restore();
+        }
+      }
+
+      if (t >= SLASH_T + 0.02) {
+        const dt = t - (SLASH_T + 0.02), dockX = W * dockXNorm, dockY = H * dockYNorm;
+        for (const p of petals) {
+          const u = clamp(dt / 1.82), [bx, by] = riftPoint(p.u);
+          let x = bx + p.ox + p.burstX * easeOutCubic(u * 1.15);
+          let y = by + p.oy + p.burstY * easeOutCubic(u * 1.15) + Math.sin(dt * 4.2 + p.phase) * 28;
+          if (p.homing) {
+            const h = easeInOutQuart(clamp((u - 0.28) / 0.72));
+            x = lerp(x, dockX + Math.cos(p.phase + dt * 5) * 32, h);
+            y = lerp(y, dockY + Math.sin(p.phase + dt * 5) * 42, h);
+          }
+          const a = smoothstep(0, 0.08, u) * (1 - smoothstep(0.72, 1, u));
+          fctx.save(); fctx.translate(x, y); fctx.rotate(p.rot + p.vrot * dt);
+          fctx.globalAlpha = a * 0.92; fctx.globalCompositeOperation = 'lighter';
+          fctx.fillStyle = rgba(p.col, 1);
+          const s = p.size * (1 - u * 0.3);
+          fctx.beginPath(); fctx.moveTo(0, -s * 0.85);
+          fctx.bezierCurveTo(s * 0.75, -s * 0.45, s * 0.72, s * 0.55, 0, s * 0.95);
+          fctx.bezierCurveTo(-s * 0.72, s * 0.55, -s * 0.75, -s * 0.45, 0, -s * 0.85);
+          fctx.fill(); fctx.restore();
+        }
+      }
+
+      if (t >= 0.72 && t <= 2.75) {
+        const tin = smoothstep(0.72, 1.02, t), tout = 1 - smoothstep(2.22, 2.72, t);
+        const bx = 80 + lerp(-42, 0, easeOutCubic(tin)), by = H - 144;
+        fctx.save(); fctx.globalAlpha = tin * tout;
+        const pg = fctx.createLinearGradient(bx - 16, by, bx + 460, by);
+        pg.addColorStop(0, 'rgba(8,4,22,0.75)'); pg.addColorStop(0.72, 'rgba(8,4,22,0.38)'); pg.addColorStop(1, 'rgba(8,4,22,0)');
+        fctx.fillStyle = pg; fctx.fillRect(bx - 16, by - 72, 480, 108);
+        fctx.fillStyle = rgba(TH.secondary, 1); fctx.fillRect(bx, by - 56, 5, 76);
+        fctx.font = '700 44px "Songti SC", "STSong", "PingFang SC", serif';
+        fctx.fillStyle = '#ffffff'; fctx.shadowColor = rgba(TH.primary, 1); fctx.shadowBlur = 22;
+        fctx.fillText(TITLE_TEXT, bx + 22, by - 14);
+        fctx.font = '500 20px "PingFang SC", -apple-system, sans-serif';
+        fctx.fillStyle = '#f8fafc'; fctx.shadowBlur = 10;
+        fctx.fillText(SUB_TEXT, bx + 24, by + 16);
+        fctx.restore();
+      }
+    }
+
+    let startMs = 0, notifiedDock = false, finished = false;
+    function tick(now) {
+      try {
+        const t = (now - startMs) / 1000;
+        if (t >= 2.86 && !notifiedDock) { notifiedDock = true; bridge({ type: 'bootFxRevealPet' }); }
+        if (t >= TOTAL_DUR) {
+          if (!finished) { finished = true; bctx.clearRect(0,0,W,H); fctx.clearRect(0,0,W,H); renderer.clear(); bridge({ type: 'bootFxDone' }); }
+          return;
+        }
+        updateScene(t); renderBackFX(t); renderer.render(scene, camera); renderFrontFX(t);
+        requestAnimationFrame(tick);
+      } catch (e) { bridge({ type: 'bootFxError', message: String(e) }); }
+    }
+
+    async function loadAvatar() {
+      if (!modelParam) return;
+      try {
+        if (extParam === 'pmx') {
+          pmxMesh = await new Promise((resolve, reject) => {
+            const m = new THREE.LoadingManager();
+            m.setURLModifier((u) => u.replace(/\\/g, '/').replace(/%5C/gi, '/'));
+            let res = null, ok = false;
+            const fin = () => { if (!ok && res) { ok = true; resolve(res); } };
+            m.onLoad = fin;
+            new MMDLoader(m).load(modelParam, (mesh) => { res = mesh; if (m.itemsLoaded >= m.itemsTotal) fin(); }, undefined, reject);
+          });
+          pmxMesh.frustumCulled = false;
+          actorGroup.add(pmxMesh);
+          for (const b of (pmxMesh.skeleton?.bones || [])) { boneByName.set(b.name, b); restQuats.set(b.name, b.quaternion.clone()); }
+          try { grantSolver = new MMDAnimationHelper()._createGrantSolver?.(pmxMesh) || null; } catch (_) {}
+          if (cfg.wireframeIntro) {
+            wireMesh = new THREE.SkinnedMesh(pmxMesh.geometry, new THREE.MeshBasicMaterial({ color: TH.bladeHex, wireframe: true, transparent: true, opacity: 0, blending: THREE.AdditiveBlending, depthWrite: false }));
+            wireMesh.bind(pmxMesh.skeleton, pmxMesh.bindMatrix);
+            wireMesh.frustumCulled = false; actorGroup.add(wireMesh);
+          }
+        } else if (extParam === 'vrm') {
+          const gltfLoader = new GLTFLoader();
+          gltfLoader.register((p) => new VRMLoaderPlugin(p));
+          const gltf = await gltfLoader.loadAsync(modelParam);
+          vrmObj = gltf.userData.vrm;
+          if (vrmObj) {
+            vrmObj.scene.scale.setScalar(13.2);
+            vrmObj.scene.rotation.y = Math.PI;
+            actorGroup.add(vrmObj.scene);
+          }
+        }
+      } catch (_) {}
+    }
+
+    async function init() {
+      await loadAvatar();
+      updateScene(0.01); renderBackFX(0.01); renderer.render(scene, camera); renderFrontFX(0.01);
+      let audioEl = null;
+      if (!muted && cfg.audio) {
+        audioEl = new Audio(cfg.audio);
+        audioEl.volume = 0.92;
+      }
+      bridge({ type: 'bootFxReady' });
+      startMs = performance.now();
+      if (audioEl) audioEl.play().catch(() => {});
+      requestAnimationFrame(tick);
+    }
+    init();
+  </script>
+</body>
+</html>
