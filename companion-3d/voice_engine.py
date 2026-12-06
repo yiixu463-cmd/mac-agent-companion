@@ -80,23 +80,93 @@ def synth_one(model, text: str, out_wav: str, instruct: str = "", ref_audio: str
     print(f"OK {os.path.basename(out_wav)} dur={len(wav)/sr:.2f}s elapsed={time.time()-t0:.2f}s")
 
 
+def generate_boot_sfx(out_wav: str, slash_t: float = 1.82, dur: float = 3.85):
+    """生成 100% 原创可商用的 48kHz 立体声拔刀 + 雷鸣断空唤醒音效（无需联网与大模型）。"""
+    from scipy.signal import butter, lfilter
+
+    sr = 48000
+    n = int(sr * dur)
+    t = np.linspace(0, dur, n, endpoint=False)
+    rng = np.random.default_rng(2026)
+
+    def bp(sig, lo, hi, order=2):
+        b, a = butter(order, [max(15, lo) / (sr / 2), min(sr / 2 - 200, hi) / (sr / 2)], btype="band")
+        return lfilter(b, a, sig)
+
+    def lp(sig, hi, order=3):
+        b, a = butter(order, min(sr / 2 - 200, hi) / (sr / 2), btype="low")
+        return lfilter(b, a, sig)
+
+    left = np.zeros(n, dtype=np.float64)
+    right = np.zeros(n, dtype=np.float64)
+
+    env_drone = np.clip(t / 0.25, 0, 1) * np.clip((slash_t - 0.06 - t) / 0.12, 0, 1)
+    ph = 2 * np.pi * np.cumsum(52.0 + 11.0 * (t / max(0.1, slash_t))) / sr
+    drone = (0.24 * np.sin(ph) + 0.10 * np.sin(2 * ph + 0.4)) * env_drone
+    left += drone * 0.96
+    right += drone * 1.04
+
+    td_all = t - 0.66
+    m_draw = (td_all >= 0) & (td_all <= 1.0)
+    td = td_all[m_draw]
+    env_d = np.clip(td / 0.04, 0, 1) * np.exp(-td * 1.85)
+    shing = (
+        0.26 * np.sin(2 * np.pi * (1280 * td + 640 * td**2))
+        + 0.20 * np.sin(2 * np.pi * (2560 * td + 1120 * td**2))
+        + 0.14 * np.sin(2 * np.pi * (3920 * td + 1480 * td**2))
+    ) * env_d
+    left[m_draw] += shing * 0.92
+    right[m_draw] += shing * 1.08
+
+    tx_all = t - slash_t
+    m_sl = tx_all >= 0
+    tx = tx_all[m_sl]
+    ph_drop = 2 * np.pi * np.cumsum(29.0 + 86.0 * np.exp(-tx * 14.5)) / sr
+    sub_hit = np.tanh(1.9 * np.sin(ph_drop)) * np.clip(tx / 0.003, 0, 1) * np.exp(-tx * 2.0) * 0.80
+    whip = np.sin(2 * np.pi * np.cumsum(620 + 5600 * np.exp(-tx * 16.0)) / sr) * np.clip(tx / 0.002, 0, 1) * np.exp(-tx * 8.2) * 0.42
+    nl, nr = rng.standard_normal(len(tx)), rng.standard_normal(len(tx))
+    th_l = bp(nl, 950, 11500) * np.exp(-tx * 5.8) * 0.62 + lp(nl, 400) * np.exp(-tx * 1.45) * 0.64
+    th_r = bp(nr, 950, 11500) * np.exp(-tx * 5.8) * 0.62 + lp(nr, 420) * np.exp(-tx * 1.45) * 0.64
+    left[m_sl] += sub_hit + whip + th_l
+    right[m_sl] += sub_hit + whip + th_r
+
+    fade = int(0.32 * sr)
+    ramp = np.linspace(1.0, 0.0, fade)
+    left[-fade:] *= ramp
+    right[-fade:] *= ramp
+
+    mix = np.tanh(np.stack([left, right], axis=1) * 1.05)
+    mix = mix / (np.max(np.abs(mix)) + 1e-9) * 0.92
+    os.makedirs(os.path.dirname(os.path.abspath(out_wav)), exist_ok=True)
+    wavfile.write(out_wav, sr, (mix * 32767).astype(np.int16))
+    print(f"OK boot_sfx {os.path.basename(out_wav)} dur={dur:.2f}s sr={sr}")
+
+
 def main():
-    ap = argparse.ArgumentParser(description="Local 48kHz MLX Voice Engine for MacAgentCompanion")
-    ap.add_argument("--model", default=DEFAULT_MODEL, help="Local path or HuggingFace repo ID for VoxCPM2")
-    ap.add_argument("--pack", action="store_true", help="Generate full 6-clip default companion voice pack")
-    ap.add_argument("--out-dir", default="./wardrobe/voices", help="Output folder for --pack")
-    ap.add_argument("--prefix", default="", help="Optional character slug prefix, e.g. myavatar_")
-    ap.add_argument("--text", default="", help="Single custom text to synthesize")
-    ap.add_argument("--out", default="/tmp/mac_companion_custom.wav", help="Output path for single --text")
-    ap.add_argument("--instruct", default=DEFAULT_INSTRUCT, help="VoiceDesign prompt (when --ref-audio is omitted)")
-    ap.add_argument("--ref-audio", default=os.environ.get("MAC_COMPANION_REF_AUDIO", ""), help="Optional user-owned reference WAV")
-    ap.add_argument("--ref-text", default=os.environ.get("MAC_COMPANION_REF_TEXT", ""), help="Exact transcript of --ref-audio")
+    ap = argparse.ArgumentParser(description="MacAgentCompanion 本地 48kHz MLX 语音与拔刀唤醒音效生成引擎")
+    ap.add_argument("--model", default=DEFAULT_MODEL, help="VoxCPM2 本地路径或 HuggingFace 仓库 ID")
+    ap.add_argument("--pack", action="store_true", help="生成全套 6 条默认桌宠语音包")
+    ap.add_argument("--boot-sfx", action="store_true", help="无需大模型，直接生成 48kHz 立体声全屏拔刀雷鸣唤醒音效")
+    ap.add_argument("--out-dir", default="./wardrobe/voices", help="--pack / --boot-sfx 输出目录")
+    ap.add_argument("--prefix", default="", help="可选角色前缀，如 myavatar_")
+    ap.add_argument("--text", default="", help="合成单条自定义语音台词")
+    ap.add_argument("--out", default="/tmp/mac_companion_custom.wav", help="单条语音输出路径")
+    ap.add_argument("--instruct", default=DEFAULT_INSTRUCT, help="VoiceDesign 音色描述（未提供 --ref-audio 时生效）")
+    ap.add_argument("--ref-audio", default=os.environ.get("MAC_COMPANION_REF_AUDIO", ""), help="可选用户自有参考干声 WAV")
+    ap.add_argument("--ref-text", default=os.environ.get("MAC_COMPANION_REF_TEXT", ""), help="参考干声对应精确文本")
     ap.add_argument("--steps", type=int, default=7)
     args = ap.parse_args()
+
+    if args.boot_sfx and not args.pack and not args.text:
+        generate_boot_sfx(os.path.join(args.out_dir, "boot_fx.wav"))
+        return
 
     t0 = time.time()
     model = load_model(args.model)
     print(f"Loaded MLX TTS model in {time.time()-t0:.2f}s")
+
+    if args.boot_sfx:
+        generate_boot_sfx(os.path.join(args.out_dir, "boot_fx.wav"))
 
     if args.text:
         synth_one(model, args.text, args.out, args.instruct, args.ref_audio, args.ref_text, args.steps)
