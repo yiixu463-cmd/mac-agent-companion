@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Gemini · 星语猫姬 全屏唤醒动画</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    pointer-events: none;
+  }
+  #heroWrap {
+    position: absolute;
+    inset: 0;
+    opacity: 0;
+    transform: scale(1.06);
+    -webkit-mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, #000 72%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.18) 100%);
+    mask-image: radial-gradient(ellipse 96% 94% at 50% 50%, #000 72%, rgba(0,0,0,0.88) 90%, rgba(0,0,0,0.18) 100%);
+  }
+  #heroImg {
+    width: 100%;
+    height: 100%;
+    object-fit: cover;
+    display: block;
+    filter: contrast(1.05) saturate(1.12);
+  }
+  #fx {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 5;
+  }
+</style>
+</head>
+<body>
+  <div id="heroWrap">
+    <img id="heroImg" src="./hero.jpg" alt="" />
+  </div>
+  <canvas id="fx"></canvas>
+
+<script>
+(() => {
+  const params = new URLSearchParams(location.search);
+  const muted = params.get('muted') === '1';
+  const dockXNorm = parseFloat(params.get('dx') || '0.91');
+  const dockYNorm = parseFloat(params.get('dy') || '0.82');
+  const welcomeText = params.get('welcome') || '欢迎回到 Antigravity';
+
+  const bridge = (msg) => {
+    try {
+      window.webkit?.messageHandlers?.slashBridge?.postMessage(msg);
+      window.webkit?.messageHandlers?.bootFxBridge?.postMessage(msg);
+    } catch (_) {}
+  };
+
+  const wrap = document.getElementById('heroWrap');
+  const hero = document.getElementById('heroImg');
+  const canvas = document.getElementById('fx');
+  const ctx = canvas.getContext('2d');
+
+  const W = window.innerWidth || 1728;
+  const H = window.innerHeight || 1117;
+  const DPR = Math.min(window.devicePixelRatio || 2, 2);
+  canvas.width = Math.round(W * DPR);
+  canvas.height = Math.round(H * DPR);
+  ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+
+  const clamp = (v, a = 0, b = 1) => Math.max(a, Math.min(b, v));
+  const lerp = (a, b, t) => a + (b - a) * t;
+  const smoothstep = (e0, e1, x) => { const t = clamp((x - e0) / (e1 - e0)); return t * t * (3 - 2 * t); };
+  const easeOutCubic = (t) => 1 - Math.pow(1 - clamp(t), 3);
+  const easeInOutQuart = (t) => { const x = clamp(t); return x < 0.5 ? 8*x*x*x*x : 1 - Math.pow(-2*x+2, 4)/2; };
+
+  const stars = Array.from({ length: 64 }, (_, i) => ({
+    sx: W * (0.14 + Math.random() * 0.72),
+    sy: H * (0.18 + Math.random() * 0.64),
+    bx: (Math.random() - 0.5) * 460,
+    by: (Math.random() - 0.5) * 320,
+    homing: Math.random() < 0.70,
+    size: 7 + Math.random() * 13,
+    rot: Math.random() * Math.PI * 2,
+    vrot: (Math.random() - 0.5) * 4.2,
+    phase: Math.random() * Math.PI * 2,
+    col: ['#F5C542', '#E87CA8', '#A78BFA', '#93C5FD', '#FFFFFF'][i % 5]
+  }));
+
+  function drawFourStar(x, y, r, rot, col, alpha) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.globalAlpha = alpha;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = col;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = r * 1.4;
+    ctx.beginPath();
+    const inner = r * 0.24;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const rad = i % 2 === 0 ? r : inner;
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  let started = false, startMs = 0, revealed = false, finished = false;
+  const heroDur = 2.05;
+  const totalDur = 4.35;
+
+  function tick(now) {
+    const t = (now - startMs) / 1000;
+    const dockX = W * dockXNorm;
+    const dockY = H * dockYNorm;
+
+    // 0.00 -> 0.24s starlight flash-in, 0.24 -> 2.05s sleek Ken Burns zoom, 1.75 -> 2.35s dissolve into stars
+    const vIn = smoothstep(0.0, 0.22, t);
+    const vOut = 1.0 - smoothstep(1.75, 2.35, t);
+    wrap.style.opacity = (vIn * vOut).toFixed(3);
+    const sc = lerp(1.07, 1.01, easeOutCubic(clamp(t / 2.2))) + 0.035 * smoothstep(1.75, 2.35, t);
+    wrap.style.transform = `scale(${sc.toFixed(4)})`;
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Opening Gemini 4-point star flare (0.0 -> 0.55s)
+    if (t < 0.65) {
+      const fu = t / 0.65;
+      const fa = Math.sin(fu * Math.PI);
+      drawFourStar(W * 0.5, H * 0.48, 30 + easeOutCubic(fu) * 260, fu * 0.8, '#F5C542', fa * 0.72);
+      drawFourStar(W * 0.5, H * 0.48, 20 + easeOutCubic(fu) * 190, -fu * 0.6, '#FFFFFF', fa * 0.85);
+    }
+
+    // Bottom-left character nameplate during hero visual
+    if (t >= 0.22 && t <= 2.15) {
+      const ca = smoothstep(0.22, 0.48, t) * (1 - smoothstep(1.70, 2.15, t));
+      ctx.save();
+      ctx.globalAlpha = ca;
+      const bx = 78, by = H - 122;
+      const pg = ctx.createLinearGradient(bx - 16, by, bx + 470, by);
+      pg.addColorStop(0, 'rgba(18, 20, 56, 0.78)');
+      pg.addColorStop(1, 'rgba(18, 20, 56, 0)');
+      ctx.fillStyle = pg;
+      ctx.fillRect(bx - 16, by - 64, 486, 98);
+      ctx.fillStyle = '#F5C542';
+      ctx.fillRect(bx, by - 50, 5, 68);
+      ctx.font = '700 40px "PingFang SC", -apple-system, sans-serif';
+      ctx.fillStyle = '#ffffff';
+      ctx.shadowColor = '#6C7CE0';
+      ctx.shadowBlur = 20;
+      ctx.fillText('Gemini · 星语猫姬', bx + 20, by - 10);
+      ctx.font = '500 18px "PingFang SC", sans-serif';
+      ctx.fillStyle = '#F5D0FE';
+      ctx.fillText('嗨~ 今天也要闪闪发光哦！ · 100% 原创星穹皮肤', bx + 22, by + 20);
+      ctx.restore();
+    }
+
+    // Starlight burst & homing stars + cinematic "欢迎回到 Antigravity" banner
+    if (t >= 1.55) {
+      const pt = t - 1.55;
+      const pDur = totalDur - 1.55;
+      const u = clamp(pt / pDur);
+
+      if (pt < 0.50) {
+        const fa = Math.sin((pt / 0.50) * Math.PI) * 0.45;
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        const fg = ctx.createRadialGradient(W * 0.5, H * 0.5, 20, W * 0.5, H * 0.5, W * 0.65);
+        fg.addColorStop(0, `rgba(245, 197, 66, ${fa * 0.75})`);
+        fg.addColorStop(0.45, `rgba(108, 124, 224, ${fa * 0.55})`);
+        fg.addColorStop(1, 'rgba(44, 46, 107, 0)');
+        ctx.fillStyle = fg;
+        ctx.fillRect(0, 0, W, H);
+        ctx.restore();
+      }
+
+      for (const s of stars) {
+        let x = s.sx + s.bx * easeOutCubic(u * 1.1);
+        let y = s.sy + s.by * easeOutCubic(u * 1.1) + Math.sin(pt * 4.2 + s.phase) * 24;
+        if (s.homing) {
+          const h = easeInOutQuart(clamp((u - 0.20) / 0.80));
+          x = lerp(x, dockX + Math.cos(s.phase + pt * 4.5) * 28, h);
+          y = lerp(y, dockY + Math.sin(s.phase + pt * 4.5) * 36, h);
+        }
+        const a = smoothstep(0.0, 0.12, u) * (1 - smoothstep(0.72, 1.0, u));
+        drawFourStar(x, y, s.size * (1 - u * 0.25), s.rot + s.vrot * pt, s.col, a * 0.96);
+      }
+
+      // Center welcome banner
+      if (t >= 1.85 && t <= totalDur - 0.10) {
+        const wt = t - 1.85;
+        const wDur = (totalDur - 0.10) - 1.85;
+        const wa = smoothstep(0.0, 0.25, wt) * (1 - smoothstep(wDur - 0.45, wDur, wt));
+        if (wa > 0.01) {
+          const scW = 0.94 + 0.06 * easeOutCubic(clamp(wt / 0.34));
+          ctx.save();
+          ctx.translate(W * 0.5, H * 0.48);
+          ctx.scale(scW, scW);
+          ctx.globalAlpha = wa;
+
+          const barW = 820, barH = 136;
+          const bg = ctx.createLinearGradient(-barW / 2, 0, barW / 2, 0);
+          bg.addColorStop(0, 'rgba(18, 20, 56, 0)');
+          bg.addColorStop(0.22, 'rgba(18, 20, 56, 0.82)');
+          bg.addColorStop(0.78, 'rgba(18, 20, 56, 0.82)');
+          bg.addColorStop(1, 'rgba(18, 20, 56, 0)');
+          ctx.fillStyle = bg;
+          ctx.fillRect(-barW / 2, -barH / 2, barW, barH);
+
+          const lg = ctx.createLinearGradient(-340, 0, 340, 0);
+          lg.addColorStop(0, 'rgba(108, 124, 224, 0)');
+          lg.addColorStop(0.35, 'rgba(232, 124, 168, 0.95)');
+          lg.addColorStop(0.5, 'rgba(245, 197, 66, 0.98)');
+          lg.addColorStop(0.65, 'rgba(108, 124, 224, 0.95)');
+          lg.addColorStop(1, 'rgba(108, 124, 224, 0)');
+          ctx.fillStyle = lg;
+          ctx.fillRect(-340, -barH / 2, 680, 2);
+          ctx.fillRect(-340, barH / 2 - 2, 680, 2);
+
+          ctx.textAlign = 'center';
+          ctx.textBaseline = 'middle';
+          ctx.font = '700 52px "PingFang SC", -apple-system, sans-serif';
+          ctx.fillStyle = '#ffffff';
+          ctx.shadowColor = '#6C7CE0';
+          ctx.shadowBlur = 28;
+          ctx.fillText(welcomeText, 0, -10);
+
+          ctx.font = '500 17px -apple-system, "PingFang SC", sans-serif';
+          ctx.fillStyle = '#F5D0FE';
+          ctx.shadowBlur = 10;
+          ctx.fillText('WELCOME BACK  ·  Gemini 星语猫姬与 Mac 刘海守卫已就位', 0, 34);
+          ctx.restore();
+        }
+      }
+
+      // Landing ring around bottom-right catgirl pet
+      if (u >= 0.40) {
+        const lu = (u - 0.40) / 0.60;
+        const la = Math.sin(lu * Math.PI);
+        ctx.save();
+        ctx.globalCompositeOperation = 'lighter';
+        ctx.strokeStyle = `rgba(245, 197, 66, ${0.85 * (1 - lu)})`;
+        ctx.lineWidth = 3 * (1 - lu);
+        ctx.beginPath();
+        ctx.arc(dockX, dockY, 22 + easeOutCubic(lu) * 120, 0, Math.PI * 2);
+        ctx.stroke();
+        const lg = ctx.createRadialGradient(dockX, dockY, 0, dockX, dockY, 130 * easeOutCubic(lu));
+        lg.addColorStop(0, `rgba(232, 124, 168, ${0.52 * la})`);
+        lg.addColorStop(1, 'rgba(108, 124, 224, 0)');
+        ctx.fillStyle = lg;
+        ctx.beginPath();
+        ctx.arc(dockX, dockY, 130 * easeOutCubic(lu), 0, Math.PI * 2);
+        ctx.fill();
+        ctx.restore();
+      }
+    }
+
+    if (t >= heroDur - 0.15 && !revealed) {
+      revealed = true;
+      bridge({ type: 'slashRevealPet' });
+      bridge({ type: 'bootFxRevealPet' });
+    }
+
+    if (t >= totalDur) {
+      if (!finished) {
+        finished = true;
+        ctx.clearRect(0, 0, W, H);
+        bridge({ type: 'slashDone' });
+        bridge({ type: 'bootFxDone' });
+      }
+      return;
+    }
+    requestAnimationFrame(tick);
+  }
+
+  function start() {
+    if (started) return;
+    started = true;
+    bridge({ type: 'slashReady' });
+    bridge({ type: 'bootFxReady' });
+    startMs = performance.now();
+    if (!muted) {
+      const a = new Audio('./welcome_agy.wav');
+      a.volume = 0.96;
+      setTimeout(() => { a.play().catch(() => {}); }, 1650);
+    }
+    requestAnimationFrame(tick);
+  }
+
+  if (hero.complete && hero.naturalWidth > 0) start();
+  else hero.addEventListener('load', start, { once: true });
+  setTimeout(() => { if (!started) start(); }, 1000);
+})();
+</script>
+</body>
+</html>

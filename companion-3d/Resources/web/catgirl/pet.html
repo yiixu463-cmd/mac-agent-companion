@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Gemini · 星语猫姬 动态桌宠</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+  #stage {
+    position: relative;
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+  }
+  #glCanvas, #fxCanvas {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    display: block;
+  }
+  #fxCanvas {
+    pointer-events: none;
+    z-index: 3;
+  }
+  #glCanvas {
+    z-index: 2;
+    cursor: grab;
+  }
+  #glCanvas:active { cursor: grabbing; }
+
+  #bubble {
+    position: absolute;
+    top: 6px;
+    left: 50%;
+    transform: translateX(-50%) translateY(-6px) scale(0.94);
+    max-width: 92%;
+    padding: 6px 12px;
+    border-radius: 14px;
+    background: linear-gradient(135deg, rgba(24, 24, 62, 0.88), rgba(44, 46, 107, 0.86));
+    border: 1px solid rgba(196, 181, 253, 0.58);
+    box-shadow: 0 6px 20px rgba(20, 14, 58, 0.55), 0 0 14px rgba(108, 124, 224, 0.35);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: #f8f7ff;
+    font-size: 11.5px;
+    font-weight: 600;
+    line-height: 1.35;
+    text-align: center;
+    white-space: nowrap;
+    overflow: hidden;
+    text-overflow: ellipsis;
+    opacity: 0;
+    pointer-events: none;
+    transition: opacity 0.24s ease, transform 0.28s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.24s ease;
+    z-index: 10;
+  }
+  #bubble.show {
+    opacity: 1;
+    pointer-events: auto;
+    cursor: pointer;
+    transform: translateX(-50%) translateY(0) scale(1);
+  }
+  #bubble.state-approval {
+    border-color: rgba(245, 197, 66, 0.92);
+    box-shadow: 0 6px 22px rgba(232, 124, 168, 0.45), 0 0 18px rgba(245, 197, 66, 0.55);
+  }
+  #bubble.state-completed {
+    border-color: rgba(232, 124, 168, 0.88);
+    box-shadow: 0 6px 22px rgba(108, 124, 224, 0.48), 0 0 18px rgba(232, 124, 168, 0.5);
+  }
+  #bubble::after {
+    content: "";
+    position: absolute;
+    bottom: -5px;
+    left: 50%;
+    transform: translateX(-50%) rotate(45deg);
+    width: 8px;
+    height: 8px;
+    background: rgba(34, 34, 84, 0.92);
+    border-right: 1px solid rgba(196, 181, 253, 0.55);
+    border-bottom: 1px solid rgba(196, 181, 253, 0.55);
+  }
+</style>
+</head>
+<body>
+<div id="stage">
+  <div id="bubble">✦ 嗨~ 今天也要闪闪发光哦！</div>
+  <canvas id="glCanvas"></canvas>
+  <canvas id="fxCanvas"></canvas>
+</div>
+
+<script>
+(() => {
+  const glCanvas = document.getElementById('glCanvas');
+  const fxCanvas = document.getElementById('fxCanvas');
+  const bubbleEl = document.getElementById('bubble');
+  const fxCtx = fxCanvas.getContext('2d');
+
+  const post = (msg) => {
+    try { window.webkit?.messageHandlers?.petBridge?.postMessage(msg); } catch (_) {}
+  };
+
+  let W = window.innerWidth || 220;
+  let H = window.innerHeight || 355;
+  let DPR = Math.min(window.devicePixelRatio || 2, 2);
+
+  // Live animation state
+  let agentState = 'idle'; // idle | working | thinking | approval | completed | sleepy
+  let voiceEnabled = true;
+  let gazeX = 0, gazeY = 0;
+  let targetGazeX = 0, targetGazeY = 0;
+  let bounceVel = 0, bouncePos = 0;
+  let excitement = 0;
+  let earTwitch = 0, nextEarTwitchAt = 2.4;
+  let bubbleTimer = null;
+  let activeAudio = null;
+  let pokeIdx = 0;
+
+  const pokeLines = [
+    '✦ 嗨~ 今天也要闪闪发光哦！',
+    '✦ 星语猫姬算力全开中，Bug 退散！',
+    '✦ 别光戳我呀，代码写完快夸我~',
+    '✦ 欢迎回到 Antigravity ✦',
+    '✦ 异色星瞳已锁定当前任务！'
+  ];
+
+  function showBubble(text, stateClass = 'idle', holdMs = 3600) {
+    if (!text) {
+      bubbleEl.classList.remove('show', 'state-approval', 'state-completed');
+      sendHitBox(false);
+      return;
+    }
+    bubbleEl.textContent = text;
+    bubbleEl.classList.remove('state-approval', 'state-completed');
+    if (stateClass === 'approval') bubbleEl.classList.add('state-approval');
+    if (stateClass === 'completed') bubbleEl.classList.add('state-completed');
+    bubbleEl.classList.add('show');
+    sendHitBox(true);
+    if (bubbleTimer) clearTimeout(bubbleTimer);
+    if (holdMs > 0) {
+      bubbleTimer = setTimeout(() => {
+        if (agentState === 'idle' || agentState === 'sleepy') {
+          bubbleEl.classList.remove('show');
+          sendHitBox(false);
+        }
+      }, holdMs);
+    }
+  }
+
+  function sendHitBox(hasBubble) {
+    post({
+      type: 'hitBox',
+      body: { minX: 0.12, maxX: 0.88, minY: 0.10, maxY: 0.99 },
+      bubble: hasBubble ? { minX: 0.04, maxX: 0.96, minY: 0.0, maxY: 0.16 } : null
+    });
+  }
+
+  function playVoice(url) {
+    if (!voiceEnabled || !url) return;
+    try {
+      if (activeAudio) { activeAudio.pause(); activeAudio = null; }
+      const a = new Audio(url);
+      a.volume = 0.88;
+      activeAudio = a;
+      a.play().catch(() => {});
+    } catch (_) {}
+  }
+
+  // Orbiting & burst iridescent 4-point Gemini stars
+  const stars = Array.from({ length: 14 }, (_, i) => ({
+    angle: (i / 14) * Math.PI * 2,
+    radiusX: 0.34 + (i % 4) * 0.045,
+    radiusY: 0.24 + (i % 3) * 0.08,
+    yOff: 0.25 + (i % 5) * 0.12,
+    speed: (0.35 + (i % 4) * 0.16) * (i % 2 === 0 ? 1 : -1),
+    size: 4.5 + (i % 4) * 2.2,
+    phase: Math.random() * Math.PI * 2,
+    color: ['#F5C542', '#A78BFA', '#E87CA8', '#93C5FD', '#FFFFFF'][i % 5]
+  }));
+
+  const bursts = [];
+  function spawnStarBurst(nx = 0.5, ny = 0.45, count = 14) {
+    for (let i = 0; i < count; i++) {
+      const ang = (i / count) * Math.PI * 2 + (Math.random() - 0.5) * 0.4;
+      const spd = 60 + Math.random() * 140;
+      bursts.push({
+        x: nx * W,
+        y: ny * H,
+        vx: Math.cos(ang) * spd,
+        vy: Math.sin(ang) * spd - 35,
+        life: 0,
+        maxLife: 0.55 + Math.random() * 0.4,
+        size: 5 + Math.random() * 7,
+        rot: Math.random() * Math.PI,
+        color: ['#F5C542', '#E87CA8', '#A78BFA', '#FFFFFF', '#7DD3FC'][i % 5]
+      });
+    }
+  }
+
+  function drawFourStar(ctx, x, y, r, rot, col, alpha) {
+    if (alpha <= 0.01) return;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.globalAlpha = alpha;
+    ctx.globalCompositeOperation = 'lighter';
+    ctx.fillStyle = col;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = r * 1.4;
+    ctx.beginPath();
+    const inner = r * 0.26;
+    for (let i = 0; i < 8; i++) {
+      const a = (i * Math.PI) / 4;
+      const rad = i % 2 === 0 ? r : inner;
+      const px = Math.cos(a) * rad;
+      const py = Math.sin(a) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    ctx.restore();
+  }
+
+  // WebGL Live2D-style Real-Time Mesh Warper for transparent pet.png
+  const gl = glCanvas.getContext('webgl', { alpha: true, premultipliedAlpha: true, antialias: true });
+  const COLS = 20, ROWS = 34;
+  let program, posBuf, uvBuf, idxBuf, idxCount = 0;
+  let tex = null, imgW = 580, imgH = 1100;
+  let basePos = new Float32Array((COLS + 1) * (ROWS + 1) * 2);
+  let dynPos = new Float32Array((COLS + 1) * (ROWS + 1) * 2);
+  let uvs = new Float32Array((COLS + 1) * (ROWS + 1) * 2);
+
+  function initWebGL() {
+    if (!gl) return;
+    const vsSrc = `
+      attribute vec2 a_pos;
+      attribute vec2 a_uv;
+      varying vec2 v_uv;
+      void main() {
+        v_uv = a_uv;
+        gl_Position = vec4(a_pos, 0.0, 1.0);
+      }
+    `;
+    const fsSrc = `
+      precision mediump float;
+      uniform sampler2D u_tex;
+      uniform float u_glow;
+      uniform vec3 u_glowCol;
+      varying vec2 v_uv;
+      void main() {
+        vec4 c = texture2D(u_tex, v_uv);
+        if (c.a < 0.01) discard;
+        // Subtle luminous starlight rim/aura boost when excited or working
+        vec3 col = c.rgb + u_glowCol * (u_glow * 0.14);
+        gl_FragColor = vec4(col * c.a, c.a);
+      }
+    `;
+    const compile = (type, src) => {
+      const s = gl.createShader(type);
+      gl.shaderSource(s, src);
+      gl.compileShader(s);
+      return s;
+    };
+    program = gl.createProgram();
+    gl.attachShader(program, compile(gl.VERTEX_SHADER, vsSrc));
+    gl.attachShader(program, compile(gl.FRAGMENT_SHADER, fsSrc));
+    gl.linkProgram(program);
+    gl.useProgram(program);
+
+    const indices = [];
+    for (let r = 0; r <= ROWS; r++) {
+      for (let c = 0; c <= COLS; c++) {
+        const k = r * (COLS + 1) + c;
+        uvs[k * 2] = c / COLS;
+        uvs[k * 2 + 1] = r / ROWS;
+      }
+    }
+    for (let r = 0; r < ROWS; r++) {
+      for (let c = 0; c < COLS; c++) {
+        const a = r * (COLS + 1) + c;
+        const b = a + 1;
+        const d = a + (COLS + 1);
+        const e = d + 1;
+        indices.push(a, d, b, b, d, e);
+      }
+    }
+    idxCount = indices.length;
+
+    posBuf = gl.createBuffer();
+    uvBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+    gl.bufferData(gl.ARRAY_BUFFER, uvs, gl.STATIC_DRAW);
+
+    idxBuf = gl.createBuffer();
+    gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+    gl.bufferData(gl.ELEMENT_ARRAY_BUFFER, new Uint16Array(indices), gl.STATIC_DRAW);
+
+    gl.enable(gl.BLEND);
+    gl.blendFunc(gl.ONE, gl.ONE_MINUS_SRC_ALPHA);
+
+    const img = new Image();
+    img.crossOrigin = 'anonymous';
+    img.onload = () => {
+      imgW = img.naturalWidth || 580;
+      imgH = img.naturalHeight || 1100;
+      tex = gl.createTexture();
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_S, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_WRAP_T, gl.CLAMP_TO_EDGE);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MIN_FILTER, gl.LINEAR);
+      gl.texParameteri(gl.TEXTURE_2D, gl.TEXTURE_MAG_FILTER, gl.LINEAR);
+      gl.pixelStorei(gl.UNPACK_PREMULTIPLY_ALPHA_WEBGL, false);
+      gl.texImage2D(gl.TEXTURE_2D, 0, gl.RGBA, gl.RGBA, gl.UNSIGNED_BYTE, img);
+      resize();
+      showBubble('✦ 嗨~ 星语猫姬已就位！', 'completed', 3200);
+      spawnStarBurst(0.5, 0.42, 16);
+      post({ type: 'modelReady', slug: 'catgirl' });
+    };
+    img.src = './pet.png';
+  }
+
+  function resize() {
+    W = window.innerWidth || 220;
+    H = window.innerHeight || 355;
+    DPR = Math.min(window.devicePixelRatio || 2, 2);
+    glCanvas.width = Math.round(W * DPR);
+    glCanvas.height = Math.round(H * DPR);
+    fxCanvas.width = Math.round(W * DPR);
+    fxCanvas.height = Math.round(H * DPR);
+    fxCtx.setTransform(DPR, 0, 0, DPR, 0, 0);
+    if (gl) gl.viewport(0, 0, glCanvas.width, glCanvas.height);
+
+    // Fit full-body sprite neatly with room for floating bubble at top & glow margin
+    const topPad = 0.14;
+    const botPad = 0.03;
+    const availH = H * (1 - topPad - botPad);
+    const availW = W * 0.90;
+    const scale = Math.min(availW / imgW, availH / imgH);
+    const drawW = imgW * scale;
+    const drawH = imgH * scale;
+    const x0 = (W - drawW) * 0.5;
+    const y0 = H * topPad + (availH - drawH) * 0.5;
+
+    for (let r = 0; r <= ROWS; r++) {
+      for (let c = 0; c <= COLS; c++) {
+        const k = r * (COLS + 1) + c;
+        const px = x0 + (c / COLS) * drawW;
+        const py = y0 + (r / ROWS) * drawH;
+        // Convert to WebGL clip space [-1, 1]
+        basePos[k * 2] = (px / W) * 2.0 - 1.0;
+        basePos[k * 2 + 1] = 1.0 - (py / H) * 2.0;
+      }
+    }
+  }
+
+  let prevMs = performance.now();
+  function animate(now) {
+    const dt = Math.min(0.05, (now - prevMs) / 1000);
+    prevMs = now;
+    const t = now / 1000;
+
+    // Smooth cursor gaze & spring bounce physics
+    gazeX += (targetGazeX - gazeX) * Math.min(1, dt * 8.5);
+    gazeY += (targetGazeY - gazeY) * Math.min(1, dt * 8.5);
+
+    const kSpring = 120, damp = 10.5;
+    const acc = -kSpring * bouncePos - damp * bounceVel;
+    bounceVel += acc * dt;
+    bouncePos += bounceVel * dt;
+    excitement = Math.max(0, excitement - dt * 1.4);
+
+    // Cute periodic cat-ear micro-twitch!
+    if (t >= nextEarTwitchAt) {
+      earTwitch = 1.0;
+      nextEarTwitchAt = t + 2.8 + Math.random() * 3.8;
+    }
+    earTwitch = Math.max(0, earTwitch - dt * 4.8);
+
+    const isBusy = agentState === 'working' || agentState === 'thinking';
+    const isAlert = agentState === 'approval';
+    const isSleepy = agentState === 'sleepy';
+    const tempo = isBusy ? 1.55 : (isAlert ? 1.9 : (isSleepy ? 0.55 : 1.0));
+
+    // Gentle levitation + breathing + Live2D mesh deformation
+    const floatY = Math.sin(t * 1.85 * tempo) * (isSleepy ? 0.012 : 0.020) + bouncePos * 0.055;
+    const breath = Math.sin(t * 2.4 * tempo);
+    const swayGlobal = Math.sin(t * 1.35 * tempo) * 0.012;
+
+    if (gl && tex) {
+      for (let r = 0; r <= ROWS; r++) {
+        const v = r / ROWS; // 0 = ear tips, 1 = shoes
+        for (let c = 0; c <= COLS; c++) {
+          const u = c / COLS;
+          const k = r * (COLS + 1) + c;
+          let x = basePos[k * 2];
+          let y = basePos[k * 2 + 1];
+
+          // 1. Global subtle levitation + click bounce
+          y += floatY;
+
+          // 2. Gentle torso breathing (chest & shoulders expand/rise softly)
+          const chestW = Math.exp(-Math.pow((v - 0.30) / 0.14, 2));
+          y += breath * 0.0085 * chestW;
+          x += (u - 0.5) * breath * 0.014 * chestW;
+
+          // 3. Head + cat-ears gaze lean toward user mouse cursor!
+          const headW = Math.max(0, 1.0 - Math.max(0, (v - 0.04) / 0.24));
+          const headSmooth = headW * headW * (3 - 2 * headW);
+          x += (gazeX * 0.036 + swayGlobal) * headSmooth;
+          y += (gazeY * 0.022) * headSmooth;
+
+          // 4. Cat-ear playful micro-twitch on top 14%
+          if (v < 0.15 && earTwitch > 0.01) {
+            const earW = (1.0 - v / 0.15) * Math.min(1, Math.abs(u - 0.52) * 3.2);
+            const tw = Math.sin(earTwitch * Math.PI * 3.0) * earTwitch;
+            y += tw * 0.018 * earW;
+            x += (u > 0.52 ? 1 : -1) * tw * 0.014 * earW;
+          }
+
+          // 5. Flowing wavy hair, detached wide sleeves, star ribbons & fluffy tail breeze!
+          const outerEdge = Math.max(0, Math.abs(u - 0.50) - 0.14) / 0.36;
+          const flowZone = Math.exp(-Math.pow((v - 0.52) / 0.28, 2));
+          const hairWave = Math.sin(t * 2.7 * tempo - v * 6.5 + u * 3.0);
+          x += hairWave * 0.024 * outerEdge * flowZone;
+          y += Math.cos(t * 2.2 * tempo - v * 5.0) * 0.009 * outerEdge * flowZone;
+
+          // 6. Fluffy tail gentle wag (lower-left / behind legs: v in 0.58..0.85, u < 0.45)
+          const tailW = Math.exp(-Math.pow((v - 0.72) / 0.12, 2)) * Math.max(0, (0.48 - u) / 0.48);
+          x += Math.sin(t * 3.1 * tempo + 1.2) * 0.026 * tailW;
+          y += Math.cos(t * 2.6 * tempo) * 0.014 * tailW;
+
+          // 7. Soft sway anchor at feet so shoes feel gracefully weightless
+          x += swayGlobal * (1.0 - v) * 0.75;
+
+          dynPos[k * 2] = x;
+          dynPos[k * 2 + 1] = y;
+        }
+      }
+
+      gl.clearColor(0, 0, 0, 0);
+      gl.clear(gl.COLOR_BUFFER_BIT);
+      gl.useProgram(program);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, posBuf);
+      gl.bufferData(gl.ARRAY_BUFFER, dynPos, gl.DYNAMIC_DRAW);
+      const aPos = gl.getAttribLocation(program, 'a_pos');
+      gl.enableVertexAttribArray(aPos);
+      gl.vertexAttribPointer(aPos, 2, gl.FLOAT, false, 0, 0);
+
+      gl.bindBuffer(gl.ARRAY_BUFFER, uvBuf);
+      const aUv = gl.getAttribLocation(program, 'a_uv');
+      gl.enableVertexAttribArray(aUv);
+      gl.vertexAttribPointer(aUv, 2, gl.FLOAT, false, 0, 0);
+
+      gl.activeTexture(gl.TEXTURE0);
+      gl.bindTexture(gl.TEXTURE_2D, tex);
+      gl.uniform1i(gl.getUniformLocation(program, 'u_tex'), 0);
+
+      const glowAmt = excitement + (isBusy ? 0.35 + 0.2 * Math.sin(t * 5) : 0) + (isAlert ? 0.55 + 0.35 * Math.sin(t * 8) : 0);
+      gl.uniform1f(gl.getUniformLocation(program, 'u_glow'), glowAmt);
+      if (isAlert) gl.uniform3f(gl.getUniformLocation(program, 'u_glowCol'), 0.96, 0.77, 0.26);
+      else if (isBusy) gl.uniform3f(gl.getUniformLocation(program, 'u_glowCol'), 0.65, 0.55, 0.98);
+      else gl.uniform3f(gl.getUniformLocation(program, 'u_glowCol'), 0.91, 0.49, 0.66);
+
+      gl.bindBuffer(gl.ELEMENT_ARRAY_BUFFER, idxBuf);
+      gl.drawElements(gl.TRIANGLES, idxCount, gl.UNSIGNED_SHORT, 0);
+    }
+
+    // 2D Overlay FX: soft starlight floor halo + orbiting 4-point Gemini stars + click bursts
+    fxCtx.clearRect(0, 0, W, H);
+
+    // Subtle cosmic starlight aura beneath her shoes
+    const auraR = W * 0.34;
+    const ag = fxCtx.createRadialGradient(W * 0.5, H * 0.93, 2, W * 0.5, H * 0.93, auraR);
+    const auraAlpha = isBusy ? 0.32 : (isAlert ? 0.38 : 0.20);
+    ag.addColorStop(0, isAlert ? `rgba(245, 197, 66, ${auraAlpha})` : `rgba(167, 139, 250, ${auraAlpha})`);
+    ag.addColorStop(0.55, `rgba(108, 124, 224, ${auraAlpha * 0.45})`);
+    ag.addColorStop(1, 'rgba(44, 46, 107, 0)');
+    fxCtx.save();
+    fxCtx.scale(1, 0.32);
+    fxCtx.fillStyle = ag;
+    fxCtx.beginPath();
+    fxCtx.arc(W * 0.5, (H * 0.93) / 0.32, auraR, 0, Math.PI * 2);
+    fxCtx.fill();
+    fxCtx.restore();
+
+    // Orbiting 4-point stars
+    const orbitBoost = isBusy ? 1.9 : (isAlert ? 2.4 : 1.0);
+    for (const s of stars) {
+      const a = s.angle + t * s.speed * orbitBoost;
+      const sx = W * 0.5 + Math.cos(a) * W * s.radiusX;
+      const sy = H * s.yOff + Math.sin(a * 1.15) * H * 0.08 + floatY * H * 0.3;
+      const tw = 0.45 + 0.55 * Math.sin(t * 3.8 + s.phase);
+      const vis = (isBusy || isAlert || excitement > 0.1) ? 0.85 : 0.48;
+      drawFourStar(fxCtx, sx, sy, s.size * (0.75 + tw * 0.45), t * 0.9 + s.phase, s.color, tw * vis);
+    }
+
+    // Burst stars on click/completion
+    for (let i = bursts.length - 1; i >= 0; i--) {
+      const p = bursts[i];
+      p.life += dt;
+      if (p.life >= p.maxLife) { bursts.splice(i, 1); continue; }
+      p.x += p.vx * dt;
+      p.y += p.vy * dt;
+      p.vy += 120 * dt;
+      const u = p.life / p.maxLife;
+      drawFourStar(fxCtx, p.x, p.y, p.size * (1 - u * 0.5), p.rot + p.life * 4, p.color, (1 - u) * 0.95);
+    }
+
+    requestAnimationFrame(animate);
+  }
+
+  // Pointer drag, click poke, double-click switch, Option-click mute, scroll zoom
+  let dragging = false, moved = false, downX = 0, downY = 0;
+  let lastClickMs = 0;
+
+  glCanvas.addEventListener('pointerdown', (e) => {
+    if (e.button !== 0) return;
+    dragging = true;
+    moved = false;
+    downX = e.clientX;
+    downY = e.clientY;
+    post({ type: 'dragStart', orbit: false });
+  });
+
+  window.addEventListener('pointermove', (e) => {
+    if (!dragging) return;
+    if (Math.hypot(e.clientX - downX, e.clientY - downY) > 4) moved = true;
+    if (moved) post({ type: 'dragMove' });
+  });
+
+  window.addEventListener('pointerup', (e) => {
+    if (!dragging) return;
+    dragging = false;
+    if (moved) return;
+
+    if (e.altKey) {
+      post({ type: 'toggleMute' });
+      return;
+    }
+
+    const now = performance.now();
+    if (now - lastClickMs < 320) {
+      lastClickMs = 0;
+      post({ type: 'toggleCharacter' });
+      return;
+    }
+    lastClickMs = now;
+
+    // Playful bounce + starlight burst + voice greeting!
+    bounceVel = 2.6;
+    excitement = 1.0;
+    earTwitch = 1.0;
+    const nx = e.clientX / Math.max(1, W);
+    const ny = e.clientY / Math.max(1, H);
+    spawnStarBurst(nx, ny, 16);
+    const line = pokeLines[pokeIdx % pokeLines.length];
+    pokeIdx++;
+    showBubble(line, 'completed', 3400);
+    if (pokeIdx % 2 === 1) playVoice('./welcome_agy.wav');
+  });
+
+  bubbleEl.addEventListener('click', () => {
+    post({ type: 'activateAgent' });
+  });
+
+  window.addEventListener('wheel', (e) => {
+    if (Math.abs(e.deltaY) > 0.5) {
+      post({ type: 'scrollZoom', deltaY: -e.deltaY });
+    }
+  }, { passive: true });
+
+  window.addEventListener('resize', resize);
+
+  // Full compatibility with AppDelegate window.petAPI
+  window.petAPI = {
+    setCursorGaze(nx, ny) {
+      targetGazeX = Math.max(-1, Math.min(1, nx));
+      targetGazeY = Math.max(-1, Math.min(1, ny));
+    },
+    setAgentState(state, label) {
+      agentState = state || 'idle';
+      if (state === 'completed') {
+        bounceVel = 2.4;
+        excitement = 1.0;
+        spawnStarBurst(0.5, 0.35, 22);
+      } else if (state === 'approval') {
+        bounceVel = 1.8;
+        excitement = 0.85;
+      }
+      if (label) {
+        showBubble(label, state, state === 'idle' ? 3000 : 0);
+      } else if (state === 'idle' || state === 'sleepy') {
+        showBubble('', state, 0);
+      }
+    },
+    updateBubbleText(label, state) {
+      if (label) showBubble(label, state || agentState, 0);
+    },
+    setVoiceEnabled(flag) {
+      voiceEnabled = !!flag;
+      if (!voiceEnabled && activeAudio) { activeAudio.pause(); activeAudio = null; }
+    },
+    triggerPose(pose, label) {
+      bounceVel = 2.5;
+      excitement = 1.0;
+      earTwitch = 1.0;
+      spawnStarBurst(0.5, 0.40, 18);
+      if (label) showBubble(label, pose === 'completed' ? 'completed' : 'idle', 3200);
+    },
+    auditionVoice(_slug, url, label) {
+      bounceVel = 2.2;
+      excitement = 1.0;
+      spawnStarBurst(0.5, 0.40, 18);
+      if (label) showBubble(label, 'completed', 3800);
+      playVoice(url || './welcome_agy.wav');
+    },
+    speakCustomUrl(url, label) {
+      bounceVel = 1.8;
+      excitement = 0.9;
+      if (label) showBubble(label, 'completed', 4200);
+      playVoice(url);
+    }
+  };
+
+  initWebGL();
+  resize();
+  sendHitBox(false);
+  requestAnimationFrame(animate);
+})();
+</script>
+</body>
+</html>

@@ -1,0 +1,310 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<title>Antigravity × Gemini 星语猫姬 星穹玻璃皮肤</title>
+<style>
+  * { box-sizing: border-box; margin: 0; padding: 0; user-select: none; -webkit-user-select: none; }
+  html, body {
+    width: 100%;
+    height: 100%;
+    overflow: hidden;
+    background: transparent !important;
+    pointer-events: none;
+    font-family: -apple-system, BlinkMacSystemFont, "PingFang SC", "Helvetica Neue", sans-serif;
+  }
+
+  #frame {
+    position: absolute;
+    inset: 0;
+    border-radius: 12px;
+    overflow: hidden;
+    /* Crisp periwinkle-indigo + rose-pink + gold glass frame that pops on BOTH light & dark Antigravity! */
+    box-shadow:
+      inset 0 0 0 2.5px rgba(108, 124, 224, 0.78),
+      inset 0 0 28px rgba(108, 124, 224, 0.24),
+      inset 0 -36px 56px rgba(232, 124, 168, 0.14),
+      inset 0 2px 0 rgba(245, 197, 66, 0.65);
+  }
+
+  /* Subtle pastel-cosmic corner aura (normal alpha so it shines beautifully on Light Mode Antigravity too!) */
+  #aurora {
+    position: absolute;
+    inset: 0;
+    background:
+      radial-gradient(ellipse 64% 16% at 50% 0%, rgba(108, 124, 224, 0.22) 0%, rgba(108, 124, 224, 0.0) 100%),
+      radial-gradient(ellipse 42% 48% at 96% 84%, rgba(139, 92, 246, 0.22) 0%, rgba(232, 124, 168, 0.14) 44%, rgba(108, 124, 224, 0.0) 100%),
+      radial-gradient(ellipse 30% 18% at 4% 96%, rgba(245, 197, 66, 0.16) 0%, rgba(0, 0, 0, 0.0) 100%);
+    transition: opacity 0.35s ease;
+  }
+
+  /* Translucent Starlight Catgirl backdrop portrait (DeepSeek 大肥鱼同款窗口背景立绘感!) */
+  #portraitLayer {
+    position: absolute;
+    right: 6px;
+    bottom: -6px;
+    height: 74%;
+    max-height: 670px;
+    opacity: 0.36;
+    filter: drop-shadow(0 0 18px rgba(108, 124, 224, 0.55));
+    transform-origin: bottom right;
+    animation: gentleBreath 4.8s ease-in-out infinite;
+    transition: opacity 0.35s ease;
+    pointer-events: none;
+  }
+
+  @keyframes gentleBreath {
+    0%, 100% { transform: translateY(0px) scale(1.00); }
+    50% { transform: translateY(-7px) scale(1.014); }
+  }
+
+  #fx {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    z-index: 3;
+  }
+
+  /* Top-right compact starlight emblem pill */
+  #emblem {
+    position: absolute;
+    top: 9px;
+    right: 16px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 13px 5px 9px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(30, 32, 82, 0.88), rgba(62, 66, 148, 0.86));
+    border: 1.5px solid rgba(196, 181, 253, 0.78);
+    box-shadow: 0 4px 16px rgba(44, 46, 107, 0.36), 0 0 12px rgba(108, 124, 224, 0.35);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 700;
+    letter-spacing: 0.3px;
+  }
+  .star-svg {
+    width: 15px;
+    height: 15px;
+    filter: drop-shadow(0 0 6px #f5c542);
+    animation: spinStar 8s linear infinite;
+  }
+  @keyframes spinStar {
+    0% { transform: rotate(0deg) scale(1); }
+    50% { transform: rotate(180deg) scale(1.14); }
+    100% { transform: rotate(360deg) scale(1); }
+  }
+
+  /* Bottom-left live status badge synced with Antigravity agent */
+  #statusPill {
+    position: absolute;
+    left: 16px;
+    bottom: 12px;
+    z-index: 6;
+    display: flex;
+    align-items: center;
+    gap: 7px;
+    padding: 5px 13px;
+    border-radius: 999px;
+    background: linear-gradient(135deg, rgba(28, 30, 76, 0.90), rgba(56, 58, 132, 0.88));
+    border: 1.5px solid rgba(245, 197, 66, 0.68);
+    box-shadow: 0 4px 18px rgba(24, 20, 68, 0.34), 0 0 12px rgba(232, 124, 168, 0.28);
+    backdrop-filter: blur(12px);
+    -webkit-backdrop-filter: blur(12px);
+    color: #ffffff;
+    font-size: 11.5px;
+    font-weight: 600;
+    transition: border-color 0.25s ease, box-shadow 0.25s ease;
+  }
+  #statusDot {
+    width: 7px;
+    height: 7px;
+    border-radius: 50%;
+    background: #f5c542;
+    box-shadow: 0 0 8px #f5c542;
+    animation: pulseDot 1.6s ease-in-out infinite;
+  }
+  @keyframes pulseDot {
+    0%, 100% { opacity: 0.72; transform: scale(0.9); }
+    50% { opacity: 1; transform: scale(1.28); }
+  }
+  #statusPill.state-working { border-color: rgba(147, 197, 253, 0.92); }
+  #statusPill.state-working #statusDot { background: #93c5fd; box-shadow: 0 0 10px #6c7ce0; }
+  #statusPill.state-approval { border-color: rgba(245, 197, 66, 0.98); box-shadow: 0 0 20px rgba(245, 197, 66, 0.55); }
+  #statusPill.state-completed { border-color: rgba(232, 124, 168, 0.95); }
+  #statusPill.state-completed #statusDot { background: #e87ca8; box-shadow: 0 0 10px #e87ca8; }
+</style>
+</head>
+<body>
+<div id="frame">
+  <div id="aurora"></div>
+  <img id="portraitLayer" src="./pet.png" alt="" />
+  <canvas id="fx"></canvas>
+  <div id="emblem">
+    <svg class="star-svg" viewBox="0 0 24 24" fill="none">
+      <defs>
+        <linearGradient id="gStar" x1="0" y1="0" x2="24" y2="24">
+          <stop offset="0%" stop-color="#93C5FD"/>
+          <stop offset="50%" stop-color="#E87CA8"/>
+          <stop offset="100%" stop-color="#F5C542"/>
+        </linearGradient>
+      </defs>
+      <path d="M12 1L14.8 9.2L23 12L14.8 14.8L12 23L9.2 14.8L1 12L9.2 9.2L12 1Z" fill="url(#gStar)"/>
+    </svg>
+    <span>Gemini · 星语猫姬</span>
+  </div>
+  <div id="statusPill">
+    <span id="statusDot"></span>
+    <span id="statusText">星语猫姬 · 闪闪发光模式</span>
+  </div>
+</div>
+
+<script>
+(() => {
+  const canvas = document.getElementById('fx');
+  const ctx = canvas.getContext('2d');
+  const portrait = document.getElementById('portraitLayer');
+  const statusPill = document.getElementById('statusPill');
+  const statusText = document.getElementById('statusText');
+
+  const params = new URLSearchParams(location.search);
+  const initPortrait = parseFloat(params.get('portrait') || '0.36');
+  portrait.style.opacity = String(initPortrait);
+
+  let W = window.innerWidth || 1545;
+  let H = window.innerHeight || 900;
+  const DPR = Math.min(window.devicePixelRatio || 2, 2);
+  let activeState = 'idle';
+
+  function resize() {
+    W = window.innerWidth || 1545;
+    H = window.innerHeight || 900;
+    canvas.width = Math.round(W * DPR);
+    canvas.height = Math.round(H * DPR);
+    ctx.setTransform(DPR, 0, 0, DPR, 0, 0);
+  }
+  window.addEventListener('resize', resize);
+  resize();
+
+  const stars = Array.from({ length: 42 }, (_, i) => makeStar(true, i));
+  function makeStar(init, idx) {
+    const edgeMode = idx % 3;
+    let x, y;
+    if (edgeMode === 0) {
+      x = W * (0.66 + Math.random() * 0.33);
+      y = init ? Math.random() * H : -16;
+    } else if (edgeMode === 1) {
+      x = Math.random() * W;
+      y = init ? Math.random() * (H * 0.22) : -14;
+    } else {
+      x = (Math.random() < 0.5 ? Math.random() * 0.12 : 0.85 + Math.random() * 0.14) * W;
+      y = init ? Math.random() * H : -16;
+    }
+    return {
+      x, y,
+      vx: -8 - Math.random() * 16,
+      vy: 18 + Math.random() * 34,
+      size: 5.5 + Math.random() * 8.5,
+      rot: Math.random() * Math.PI,
+      vrot: (Math.random() - 0.5) * 1.6,
+      phase: Math.random() * Math.PI * 2,
+      col: ['#F5C542', '#6C7CE0', '#E87CA8', '#8B5CF6', '#38BDF8'][idx % 5],
+      idx
+    };
+  }
+
+  function drawStar(x, y, r, rot, col, a) {
+    if (a <= 0.01) return;
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    ctx.globalAlpha = a;
+    ctx.fillStyle = col;
+    ctx.shadowColor = col;
+    ctx.shadowBlur = r * 1.25;
+    ctx.beginPath();
+    const inner = r * 0.28;
+    for (let i = 0; i < 8; i++) {
+      const ang = (i * Math.PI) / 4;
+      const rad = i % 2 === 0 ? r : inner;
+      const px = Math.cos(ang) * rad;
+      const py = Math.sin(ang) * rad;
+      if (i === 0) ctx.moveTo(px, py);
+      else ctx.lineTo(px, py);
+    }
+    ctx.closePath();
+    ctx.fill();
+    // Crisp white inner sparkle core
+    ctx.fillStyle = 'rgba(255,255,255,0.88)';
+    ctx.beginPath();
+    ctx.arc(0, 0, r * 0.20, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.restore();
+  }
+
+  let prev = performance.now();
+  function tick(now) {
+    const dt = Math.min(0.05, (now - prev) / 1000);
+    prev = now;
+    const t = now / 1000;
+    const speedMul = (activeState === 'working' || activeState === 'thinking') ? 1.85 : (activeState === 'approval' ? 2.2 : 1.15);
+
+    ctx.clearRect(0, 0, W, H);
+
+    // Shimmering top & bottom border sweep
+    const scanX = ((t * 240 * speedMul) % (W + 460)) - 230;
+    const lg = ctx.createLinearGradient(scanX - 200, 0, scanX + 200, 0);
+    lg.addColorStop(0, 'rgba(108, 124, 224, 0)');
+    lg.addColorStop(0.5, activeState === 'approval' ? 'rgba(245, 197, 66, 0.95)' : 'rgba(232, 124, 168, 0.92)');
+    lg.addColorStop(1, 'rgba(108, 124, 224, 0)');
+    ctx.fillStyle = lg;
+    ctx.fillRect(Math.max(12, scanX - 200), 0, 400, 3);
+    ctx.fillRect(Math.max(12, W - scanX - 200), H - 3, 400, 3);
+
+    for (let i = 0; i < stars.length; i++) {
+      const s = stars[i];
+      s.x += s.vx * dt * speedMul;
+      s.y += s.vy * dt * speedMul;
+      s.rot += s.vrot * dt;
+      if (s.y > H + 18 || s.x < -18) {
+        stars[i] = makeStar(false, s.idx);
+        continue;
+      }
+      const tw = 0.42 + 0.58 * Math.sin(t * 3.5 + s.phase);
+      const maxA = (activeState === 'working' || activeState === 'approval') ? 0.88 : 0.72;
+      drawStar(s.x, s.y, s.size * (0.78 + 0.28 * tw), s.rot, s.col, tw * maxA);
+    }
+
+    requestAnimationFrame(tick);
+  }
+  requestAnimationFrame(tick);
+
+  window.skinAPI = {
+    setPortraitOpacity(val) {
+      portrait.style.opacity = String(Math.max(0, Math.min(0.65, Number(val) || 0)));
+    },
+    setAgentState(state, label) {
+      activeState = state || 'idle';
+      statusPill.classList.remove('state-working', 'state-approval', 'state-completed');
+      if (state === 'working' || state === 'thinking') statusPill.classList.add('state-working');
+      else if (state === 'approval') statusPill.classList.add('state-approval');
+      else if (state === 'completed') statusPill.classList.add('state-completed');
+
+      if (label) {
+        statusText.textContent = label;
+      } else if (state === 'sleepy') {
+        statusText.textContent = '星语猫姬 · 星夜小憩中';
+      } else {
+        statusText.textContent = '星语猫姬 · 闪闪发光模式';
+      }
+    }
+  };
+})();
+</script>
+</body>
+</html>
